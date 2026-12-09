@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import csv
+import hashlib
 import io
 import json
 import logging
@@ -43,6 +44,20 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from backend import database as db
 from backend import backups
+from backend.database import (
+    create_kiosk,
+    delete_kiosk,
+    get_kiosk,
+    get_kiosk_settings,
+    get_kiosk_status,
+    get_kiosk_token_hash,
+    list_kiosks,
+    set_kiosk_status,
+    set_kiosk_token,
+    upsert_kiosk_settings,
+    update_kiosk,
+    update_kiosk_heartbeat,
+)
 from backend.attendance import evaluate_recognition
 from backend.auth import (
     ADMIN_PASSWORD_KEY,
@@ -81,6 +96,7 @@ from backend.mobile_auth import (
     issue_access_token,
     mobile_user_payload,
     record_login_failure,
+    require_mobile_role,
     require_secure_mobile_transport,
     token_hash,
     utc_timestamp,
@@ -241,6 +257,14 @@ def _deny_api(request: Request) -> Optional[JSONResponse]:
     return None
 
 
+def _security_headers(response: JSONResponse) -> JSONResponse:
+    """Add security headers to every JSON API response."""
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-XSS-Protection"] = "1; mode=block"
+    return response
+
+
 def _mobile_admin_csrf_token(request: Request) -> str:
     token = request.session.get("mobile_user_csrf")
     if not isinstance(token, str) or not token:
@@ -283,6 +307,61 @@ async def _require_ws_admin(ws: WebSocket) -> bool:
     if not admin:
         await ws.close(code=1008)
         return False
+    return True
+
+
+def _hash_kiosk_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _kiosk_token_matches(kiosk_id: int, token: str) -> bool:
+    if not token or len(token) > 512:
+        return False
+    stored = get_kiosk_token_hash(kiosk_id)
+    kiosk = get_kiosk(kiosk_id)
+    if not stored or not kiosk or not kiosk.get("is_active"):
+        return False
+    return secrets.compare_digest(stored, _hash_kiosk_token(token))
+
+
+async def _authenticate_kiosk_socket(
+    ws: WebSocket, kiosk_id: Optional[int]
+) -> bool:
+    """Allow an admin session, or a kiosk token sent in the first message.
+
+    The token travels in the first socket message, not in the URL, so it does
+    not appear in server request logs or browser history.
+    """
+    try:
+        admin = bool(ws.session.get("admin"))
+    except Exception:
+        admin = False
+
+    if admin:
+        await ws.accept()
+        await ws.send_json({"type": "auth", "ok": True})
+        return True
+
+    if kiosk_id is None:
+        await ws.accept()
+        await ws.close(code=1008)
+        return False
+
+    await ws.accept()
+    try:
+        first = await asyncio.wait_for(ws.receive_text(), timeout=15)
+        payload = json.loads(first)
+    except (asyncio.TimeoutError, json.JSONDecodeError, WebSocketDisconnect, RuntimeError):
+        await ws.close(code=1008)
+        return False
+
+    token = payload.get("token") if isinstance(payload, dict) else None
+    if not isinstance(token, str) or not _kiosk_token_matches(kiosk_id, token):
+        await ws.send_json({"type": "auth", "ok": False})
+        await ws.close(code=1008)
+        return False
+
+    await ws.send_json({"type": "auth", "ok": True})
     return True
 
 
@@ -499,6 +578,328 @@ async def mobile_api_attendance(
         offset,
     )
     return {"items": records, "total": total, "limit": limit, "offset": offset}
+
+
+@app.post("/api/v1/mobile/attendance")
+async def mobile_api_mark_attendance(request: Request) -> dict[str, Any]:
+    require_secure_mobile_transport(request)
+    user, _ = authenticate_bearer_token(request)
+    require_mobile_role(user, "operator")
+
+    try:
+        payload = await request.json()
+    except json.JSONDecodeError as exc:
+        raise HTTPException(400, "Request body must be valid JSON.") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "Request body must be a JSON object.")
+
+    emp_id = str(payload.get("employee_id") or "").strip()
+    if not emp_id:
+        raise HTTPException(400, "employee_id is required.")
+    if not db.get_employee(emp_id):
+        raise HTTPException(400, "Unknown employee.")
+
+    event_type = str(payload.get("event_type") or "CHECK_IN").upper()
+    if event_type not in {"CHECK_IN", "CHECK_OUT"}:
+        raise HTTPException(400, "event_type must be CHECK_IN or CHECK_OUT.")
+
+    status = str(payload.get("status") or "MANUAL").upper()
+    if status not in {"ON_TIME", "LATE", "MANUAL"}:
+        raise HTTPException(400, "status must be ON_TIME, LATE, or MANUAL.")
+
+    confidence = payload.get("confidence")
+    if confidence is not None:
+        try:
+            confidence = float(confidence)
+            if not 0.0 <= confidence <= 1.0:
+                raise ValueError
+        except (ValueError, TypeError):
+            raise HTTPException(400, "confidence must be between 0 and 1.")
+
+    record = db.insert_log(emp_id, event_type, status, confidence)
+    return {"ok": True, "record": record}
+
+
+@app.post("/api/v1/mobile/people")
+async def mobile_api_create_person(request: Request) -> dict[str, Any]:
+    require_secure_mobile_transport(request)
+    user, _ = authenticate_bearer_token(request)
+    require_mobile_role(user, "admin")
+
+    try:
+        payload = await request.json()
+    except json.JSONDecodeError as exc:
+        raise HTTPException(400, "Request body must be valid JSON.") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "Request body must be a JSON object.")
+
+    name = str(payload.get("name") or "").strip()
+    department = str(payload.get("department") or "").strip()
+    role = str(payload.get("role") or "EMPLOYEE").upper()
+    emp_id = str(payload.get("employee_id") or "").strip()
+    consent = 1 if str(payload.get("consent_given") or "").lower() in ("1", "true", "yes") else 0
+
+    if not name:
+        raise HTTPException(400, "name is required.")
+    if role not in {"STUDENT", "TEACHER", "STAFF", "EMPLOYEE"}:
+        raise HTTPException(400, "role must be STUDENT, TEACHER, STAFF, or EMPLOYEE.")
+    if role != "STUDENT" and not department:
+        raise HTTPException(400, "department is required for non-student roles.")
+
+    if not emp_id:
+        emp_id = db.next_employee_id()
+    if db.get_employee(emp_id):
+        raise HTTPException(400, f"Employee ID {emp_id} already exists.")
+
+    person = db.create_employee(emp_id, name, department, role=role, consent_given=consent)
+    return {"ok": True, "person": person}
+
+
+@app.patch("/api/v1/mobile/people/{emp_id}")
+async def mobile_api_update_person(request: Request, emp_id: str) -> dict[str, Any]:
+    require_secure_mobile_transport(request)
+    user, _ = authenticate_bearer_token(request)
+    require_mobile_role(user, "admin")
+
+    if not db.get_employee(emp_id):
+        raise HTTPException(404, "Person not found.")
+
+    try:
+        payload = await request.json()
+    except json.JSONDecodeError as exc:
+        raise HTTPException(400, "Request body must be valid JSON.") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "Request body must be a JSON object.")
+
+    fields = {}
+    if "name" in payload:
+        name = str(payload["name"]).strip()
+        if not name:
+            raise HTTPException(400, "name cannot be empty.")
+        fields["name"] = name
+    if "department" in payload:
+        fields["department"] = str(payload["department"]).strip()
+    if "role" in payload:
+        role = str(payload["role"]).upper()
+        if role not in {"STUDENT", "TEACHER", "STAFF", "EMPLOYEE"}:
+            raise HTTPException(400, "role must be STUDENT, TEACHER, STAFF, or EMPLOYEE.")
+        fields["role"] = role
+    if "is_active" in payload:
+        fields["is_active"] = 1 if payload["is_active"] else 0
+    if "consent_given" in payload:
+        fields["consent_given"] = 1 if payload["consent_given"] else 0
+
+    if not fields:
+        raise HTTPException(400, "At least one field is required.")
+
+    db.update_employee(emp_id, **fields)
+    if "is_active" in fields:
+        rebuild_match_cache()
+    return {"ok": True, "person": db.get_employee(emp_id)}
+
+
+@app.post("/api/v1/mobile/attendance/{log_id}/correct")
+async def mobile_api_correct_attendance(
+    request: Request, log_id: int
+) -> dict[str, Any]:
+    require_secure_mobile_transport(request)
+    user, _ = authenticate_bearer_token(request)
+    require_mobile_role(user, "operator")
+
+    log = db.get_log(log_id)
+    if not log:
+        raise HTTPException(404, "Attendance record not found.")
+
+    try:
+        payload = await request.json()
+    except json.JSONDecodeError as exc:
+        raise HTTPException(400, "Request body must be valid JSON.") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "Request body must be a JSON object.")
+
+    reason = str(payload.get("reason") or "").strip()
+    if not reason:
+        raise HTTPException(400, "A reason is required for attendance corrections.")
+    if len(reason) > 500:
+        raise HTTPException(400, "Correction reason must be 500 characters or fewer.")
+
+    fields = {}
+    for key in ("timestamp", "event_type", "status"):
+        if key in payload:
+            fields[key] = payload[key]
+
+    if not fields:
+        raise HTTPException(400, "At least one attendance field is required.")
+
+    db.update_log(log_id, reason=reason, **fields)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Multi-kiosk API
+# ---------------------------------------------------------------------------
+
+@app.get("/api/kiosks")
+async def api_list_kiosks(request: Request) -> list[dict[str, Any]]:
+    if denied := _deny_api(request):
+        return denied
+    return list_kiosks()
+
+
+@app.get("/api/kiosks/{kiosk_id}")
+async def api_get_kiosk(request: Request, kiosk_id: int) -> dict[str, Any]:
+    if denied := _deny_api(request):
+        return denied
+    kiosk = get_kiosk(kiosk_id)
+    if not kiosk:
+        raise HTTPException(404, "Kiosk not found.")
+    return kiosk
+
+
+@app.patch("/api/kiosks/{kiosk_id}")
+async def api_update_kiosk(request: Request, kiosk_id: int) -> dict[str, Any]:
+    if denied := _deny_api(request):
+        return denied
+    if not get_kiosk(kiosk_id):
+        raise HTTPException(404, "Kiosk not found.")
+    payload = await request.json()
+    update_kiosk(kiosk_id, **payload)
+    return get_kiosk(kiosk_id)
+
+
+@app.delete("/api/kiosks/{kiosk_id}")
+async def api_delete_kiosk(request: Request, kiosk_id: int) -> dict[str, bool]:
+    if denied := _deny_api(request):
+        return denied
+    if not get_kiosk(kiosk_id):
+        raise HTTPException(404, "Kiosk not found.")
+    delete_kiosk(kiosk_id)
+    return {"ok": True}
+
+
+def _bearer_token(request: Request) -> Optional[str]:
+    """Read a bearer token from the Authorization header, if present."""
+    authorization = request.headers.get("authorization", "")
+    scheme, separator, token = authorization.partition(" ")
+    if not separator or scheme.lower() != "bearer":
+        return None
+    token = token.strip()
+    return token or None
+
+
+@app.post("/api/kiosks/{kiosk_id}/heartbeat")
+async def api_kiosk_heartbeat(request: Request, kiosk_id: int) -> dict[str, str]:
+    """Update a kiosk heartbeat. Needs an admin session or this kiosk's token."""
+    kiosk = get_kiosk(kiosk_id)
+    if not kiosk:
+        raise HTTPException(404, "Kiosk not found.")
+    token = _bearer_token(request)
+    if not is_admin(request) and not (
+        token and _kiosk_token_matches(kiosk_id, token)
+    ):
+        raise HTTPException(401, "Kiosk authentication required.")
+    update_kiosk_heartbeat(kiosk_id)
+    set_kiosk_status(kiosk_id, "online")
+    return {"status": "ok"}
+
+
+@app.get("/api/kiosks/{kiosk_id}/status")
+async def api_get_kiosk_status(
+    request: Request, kiosk_id: int
+) -> dict[str, Any]:
+    if denied := _deny_api(request):
+        return denied
+    kiosk = get_kiosk(kiosk_id)
+    if not kiosk:
+        raise HTTPException(404, "Kiosk not found.")
+    status = get_kiosk_status(kiosk_id)
+    return {"kiosk": kiosk, "status": status}
+
+
+@app.get("/api/kiosks/{kiosk_id}/settings")
+async def api_get_kiosk_settings(
+    request: Request, kiosk_id: int
+) -> dict[str, Any]:
+    if denied := _deny_api(request):
+        return denied
+    if not get_kiosk(kiosk_id):
+        raise HTTPException(404, "Kiosk not found.")
+    settings = get_kiosk_settings(kiosk_id)
+    return settings or {}
+
+
+@app.patch("/api/kiosks/{kiosk_id}/settings")
+async def api_update_kiosk_settings(
+    request: Request, kiosk_id: int
+) -> dict[str, Any]:
+    if denied := _deny_api(request):
+        return denied
+    if not get_kiosk(kiosk_id):
+        raise HTTPException(404, "Kiosk not found.")
+    payload = await request.json()
+    upsert_kiosk_settings(kiosk_id, **payload)
+    return get_kiosk_settings(kiosk_id) or {}
+
+
+@app.post("/api/kiosks")
+async def api_create_kiosk(request: Request) -> dict[str, Any]:
+    """Create a kiosk record from the admin panel, ready for pairing."""
+    if denied := _deny_api(request):
+        return denied
+    try:
+        payload = await request.json()
+    except json.JSONDecodeError as exc:
+        raise HTTPException(400, "Request body must be valid JSON.") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "Request body must be a JSON object.")
+
+    name = str(payload.get("name") or "").strip()
+    location = str(payload.get("location") or "").strip()
+    if not name or not location:
+        raise HTTPException(400, "name and location are required.")
+    if len(name) > 120 or len(location) > 200:
+        raise HTTPException(400, "Use a shorter name or location.")
+
+    return create_kiosk(
+        name=name,
+        location=location,
+        device_id=f"pairing-{secrets.token_hex(8)}",
+        camera_device=None,
+    )
+
+
+@app.post("/api/kiosks/{kiosk_id}/token")
+async def api_kiosk_create_token(
+    request: Request, kiosk_id: int
+) -> dict[str, Any]:
+    """Make a pairing link for one kiosk. The token is shown once."""
+    if denied := _deny_api(request):
+        return denied
+    kiosk = get_kiosk(kiosk_id)
+    if not kiosk:
+        raise HTTPException(404, "Kiosk not found.")
+    if not kiosk["is_active"]:
+        raise HTTPException(400, "This kiosk is inactive.")
+    token = secrets.token_urlsafe(32)
+    set_kiosk_token(kiosk_id, _hash_kiosk_token(token))
+    return {
+        "kiosk_id": kiosk_id,
+        "token": token,
+        "path": f"/kiosk?kiosk={kiosk_id}&token={token}",
+    }
+
+
+@app.delete("/api/kiosks/{kiosk_id}/token")
+async def api_kiosk_revoke_token(
+    request: Request, kiosk_id: int
+) -> dict[str, Any]:
+    """Revoke the pairing token so the kiosk must be paired again."""
+    if denied := _deny_api(request):
+        return denied
+    if not get_kiosk(kiosk_id):
+        raise HTTPException(404, "Kiosk not found.")
+    set_kiosk_token(kiosk_id, None)
+    return {"ok": True}
 
 
 @app.get("/kiosk", response_class=HTMLResponse)
@@ -927,6 +1328,23 @@ async def admin_mobile_user_password(request: Request, user_id: int):
     return RedirectResponse("/admin/mobile-users", status_code=303)
 
 
+@app.get("/admin/kiosks", response_class=HTMLResponse)
+async def admin_kiosks(request: Request):
+    redirect = require_admin_redirect(request)
+    if redirect:
+        return redirect
+    kiosks = list_kiosks()
+    enriched = []
+    for k in kiosks:
+        status = get_kiosk_status(k["id"])
+        k_copy = dict(k)
+        k_copy["status"] = status["status"] if status else "unknown"
+        k_copy["last_heartbeat"] = status["last_heartbeat"] if status else None
+        k_copy["error_message"] = status["error_message"] if status else None
+        enriched.append(k_copy)
+    return _render(request, "admin/kiosks.html", {"kiosks": enriched, "active": "kiosks"})
+
+
 @app.get("/admin/classes", response_class=HTMLResponse)
 async def admin_classes(request: Request):
     redirect = require_admin_redirect(request)
@@ -1037,10 +1455,17 @@ async def api_logs(
     end_date: Optional[str] = None,
     department: Optional[str] = None,
     status_filter: Optional[str] = None,
+    kiosk_id: Optional[int] = None,
 ):
     if denied := _deny_api(request):
         return denied
-    return db.query_logs(start_date, end_date, department or None, status_filter or None)
+    return db.query_logs(
+        start_date,
+        end_date,
+        department or None,
+        status_filter or None,
+        kiosk_id,
+    )
 
 
 @app.post("/api/logs/manual")
@@ -1478,10 +1903,12 @@ def _jpeg_bytes_from_ws_payload(message: Any) -> Optional[bytes]:
     return None
 
 
-@app.websocket("/ws/kiosk")
-async def ws_kiosk(ws: WebSocket) -> None:
+async def _kiosk_ws_loop(
+    ws: WebSocket,
+    kiosk_id: Optional[int],
+    kiosk_name: Optional[str],
+) -> None:
     global _last_unknown_broadcast
-    await ws.accept()
     try:
         while True:
             message = await ws.receive()
@@ -1494,7 +1921,9 @@ async def ws_kiosk(ws: WebSocket) -> None:
                 continue
             frame = decode_image(raw)
             if frame is None:
-                await ws.send_json({"faces": [], "error": "Could not decode frame", "toast": None})
+                await ws.send_json(
+                    {"faces": [], "error": "Could not decode frame", "toast": None}
+                )
                 continue
             try:
                 analysis = await asyncio.to_thread(analyze_frame, frame)
@@ -1508,99 +1937,155 @@ async def ws_kiosk(ws: WebSocket) -> None:
                     }
                 )
                 continue
-
-            quality = analysis["quality"]
-            faces = analysis["faces"]
-            toast = None
-            color = "yellow"
-            extras: dict[str, Any] = {}
-
-            if quality["face_count"] > 1 or (quality["face_count"] == 0 and quality["issues"]):
-                payload_faces = _face_payload(
-                    faces,
-                    "red" if quality["face_count"] > 1 else "yellow",
-                )
-                if quality["face_count"] > 1 and time.time() - _last_unknown_broadcast > 5:
-                    _last_unknown_broadcast = time.time()
-                    await hub.broadcast(
-                        {"kind": "error", "name": None, "message": "Multiple faces detected"}
-                    )
-                await ws.send_json(
-                    {
-                        "faces": payload_faces,
-                        "frame_size": analysis["frame_size"],
-                        "quality": quality,
-                        "toast": None,
-                        "error": "; ".join(quality["issues"]) if quality["face_count"] != 1 else None,
-                    }
-                )
-                continue
-
-            if quality["face_count"] == 1:
-                face = faces[0]
-                match = await asyncio.to_thread(match_embedding, face["embedding"])
-                if match["matched"]:
-                    color = "green"
-                    employee = db.get_employee(match["employee_id"])
-                    extras = {
-                        "name": employee["name"] if employee else match["employee_id"],
-                        "employee_id": match["employee_id"],
-                        "distance": match["distance"],
-                    }
-                    result = await asyncio.to_thread(
-                        evaluate_recognition, match["employee_id"], match["confidence"]
-                    )
-                    name = extras["name"]
-                    if result["action"] == "ALREADY_MARKED":
-                        toast = {"type": "info", "message": f"Already marked — {name}"}
-                    elif result["action"] == "CHECK_OUT":
-                        toast = {"type": "success", "message": f"Goodbye, {name}! Status: Checkout"}
-                        await hub.broadcast(
-                            {
-                                "kind": "known",
-                                "name": name,
-                                "employee_id": match["employee_id"],
-                                "message": "Checkout",
-                            }
-                        )
-                    else:
-                        label = "On Time" if result["status"] == "ON_TIME" else "Late"
-                        toast = {
-                            "type": "late" if result["status"] == "LATE" else "success",
-                            "message": f"Welcome, {name}! Status: {label}",
-                        }
-                        await hub.broadcast(
-                            {
-                                "kind": "known",
-                                "name": name,
-                                "employee_id": match["employee_id"],
-                                "message": f"Check-in ({label})",
-                            }
-                        )
-                else:
-                    color = "yellow"
-                    extras = {"name": "Unknown", "distance": match["distance"]}
-                    if time.time() - _last_unknown_broadcast > 5:
-                        _last_unknown_broadcast = time.time()
-                        await hub.broadcast(
-                            {"kind": "unknown", "name": "Unknown", "message": "Unrecognized face"}
-                        )
-
-            await ws.send_json(
-                {
-                    "faces": _face_payload(
-                        faces,
-                        color,
-                        extras,
-                    ),
-                    "frame_size": analysis["frame_size"],
-                    "quality": quality,
-                    "toast": toast,
-                    "error": None,
-                }
-            )
+            await _handle_analysis(ws, analysis, kiosk_id, kiosk_name)
     except WebSocketDisconnect:
         return
+
+
+async def _handle_analysis(
+    ws: WebSocket,
+    analysis: dict[str, Any],
+    kiosk_id: Optional[int],
+    kiosk_name: Optional[str],
+) -> None:
+    global _last_unknown_broadcast
+    quality = analysis["quality"]
+    faces = analysis["faces"]
+    toast = None
+    color = "yellow"
+    extras: dict[str, Any] = {}
+
+    if quality["face_count"] > 1 or (
+        quality["face_count"] == 0 and quality["issues"]
+    ):
+        payload_faces = _face_payload(
+            faces,
+            "red" if quality["face_count"] > 1 else "yellow",
+        )
+        if quality["face_count"] > 1 and time.time() - _last_unknown_broadcast > 5:
+            _last_unknown_broadcast = time.time()
+            await hub.broadcast(
+                {
+                    "kind": "error",
+                    "name": None,
+                    "message": "Multiple faces detected",
+                }
+            )
+        await ws.send_json(
+            {
+                "faces": payload_faces,
+                "frame_size": analysis["frame_size"],
+                "quality": quality,
+                "toast": None,
+                "error": (
+                    "; ".join(quality["issues"])
+                    if quality["face_count"] != 1
+                    else None
+                ),
+            }
+        )
+        return
+
+    if quality["face_count"] == 1:
+        face = faces[0]
+        match = await asyncio.to_thread(match_embedding, face["embedding"])
+        if match["matched"]:
+            color = "green"
+            employee = db.get_employee(match["employee_id"])
+            extras = {
+                "name": employee["name"] if employee else match["employee_id"],
+                "employee_id": match["employee_id"],
+                "distance": match["distance"],
+            }
+            result = await asyncio.to_thread(
+                evaluate_recognition,
+                match["employee_id"],
+                match["confidence"],
+                kiosk_id=kiosk_id,
+            )
+            name = extras["name"]
+            if result["action"] == "ALREADY_MARKED":
+                toast = {"type": "info", "message": f"Already marked — {name}"}
+            elif result["action"] == "CHECK_OUT":
+                toast = {
+                    "type": "success",
+                    "message": f"Goodbye, {name}! Status: Checkout",
+                }
+                await hub.broadcast(
+                    {
+                        "kind": "known",
+                        "name": name,
+                        "employee_id": match["employee_id"],
+                        "kiosk_id": kiosk_id,
+                        "kiosk_name": kiosk_name,
+                        "message": "Checkout",
+                    }
+                )
+            else:
+                label = "On Time" if result["status"] == "ON_TIME" else "Late"
+                toast = {
+                    "type": "late" if result["status"] == "LATE" else "success",
+                    "message": f"Welcome, {name}! Status: {label}",
+                }
+                await hub.broadcast(
+                    {
+                        "kind": "known",
+                        "name": name,
+                        "employee_id": match["employee_id"],
+                        "kiosk_id": kiosk_id,
+                        "kiosk_name": kiosk_name,
+                        "message": f"Check-in ({label})",
+                    }
+                )
+        else:
+            color = "yellow"
+            extras = {"name": "Unknown", "distance": match["distance"]}
+            if time.time() - _last_unknown_broadcast > 5:
+                _last_unknown_broadcast = time.time()
+                await hub.broadcast(
+                    {
+                        "kind": "unknown",
+                        "name": "Unknown",
+                        "kiosk_id": kiosk_id,
+                        "kiosk_name": kiosk_name,
+                        "message": "Unrecognized face",
+                    }
+                )
+
+    await ws.send_json(
+        {
+            "faces": _face_payload(
+                faces,
+                color,
+                extras,
+            ),
+            "frame_size": analysis["frame_size"],
+            "quality": quality,
+            "toast": toast,
+            "error": None,
+        }
+    )
+
+
+@app.websocket("/ws/kiosk")
+async def ws_kiosk(ws: WebSocket) -> None:
+    if not await _authenticate_kiosk_socket(ws, None):
+        return
+    await _kiosk_ws_loop(ws, None, None)
+
+
+@app.websocket("/ws/kiosk/{kiosk_id}")
+async def ws_kiosk_with_id(ws: WebSocket, kiosk_id: int) -> None:
+    kiosk = get_kiosk(kiosk_id)
+    if not kiosk or not kiosk.get("is_active"):
+        await ws.accept()
+        await ws.close(code=1008)
+        return
+    if not await _authenticate_kiosk_socket(ws, kiosk_id):
+        return
+    update_kiosk_heartbeat(kiosk_id)
+    set_kiosk_status(kiosk_id, "online")
+    await _kiosk_ws_loop(ws, kiosk_id, kiosk["name"])
 
 
 @app.websocket("/ws/activity")

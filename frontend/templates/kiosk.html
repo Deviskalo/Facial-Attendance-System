@@ -40,6 +40,39 @@
       </div>
     </footer>
   </div>
-  <script src="/static/js/KioskStream.js?v=kiosk-overlay-dom"></script>
+
+  <script>
+    // Pairing: an admin copies a link /kiosk?kiosk=<id>&token=<secret>.
+    // This page keeps the id and token in this browser, then removes them
+    // from the address bar so they do not stay in history or on screen.
+    (function () {
+      const params = new URLSearchParams(window.location.search);
+      const urlKiosk = params.get("kiosk");
+      const urlToken = params.get("token");
+      if (urlKiosk && urlToken) {
+        try {
+          localStorage.setItem("kioskId", urlKiosk);
+          localStorage.setItem("kioskToken", urlToken);
+        } catch (err) {
+          // Private windows can block storage; the kiosk then needs the link again.
+        }
+        history.replaceState(null, "", "/kiosk");
+      }
+
+      let kioskId = null;
+      let kioskToken = null;
+      try {
+        kioskId = localStorage.getItem("kioskId");
+        kioskToken = localStorage.getItem("kioskToken");
+      } catch (err) {
+        kioskId = null;
+        kioskToken = null;
+      }
+
+      window.kioskId = kioskId && /^\d+$/.test(kioskId) ? Number(kioskId) : null;
+      window.kioskToken = kioskToken || null;
+    })();
+  </script>
+  <script src="/static/js/KioskStream.js?v=kiosk-pairing"></script>
 </body>
 </html>

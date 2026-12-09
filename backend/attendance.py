@@ -34,7 +34,9 @@ def classify_punctuality(now: Optional[datetime] = None) -> str:
 
 
 def evaluate_recognition(
-    employee_id: str, confidence: Optional[float] = None
+    employee_id: str,
+    confidence: Optional[float] = None,
+    kiosk_id: Optional[int] = None,
 ) -> dict[str, Any]:
     settings = get_all_settings()
     try:
@@ -60,7 +62,9 @@ def evaluate_recognition(
                 "message": "Already marked",
             }
         if last["event_type"] == "CHECK_IN" and elapsed >= checkout_gap * 60:
-            record = insert_log(employee_id, "CHECK_OUT", "ON_TIME", confidence)
+            record = insert_log(
+                employee_id, "CHECK_OUT", "ON_TIME", confidence, kiosk_id=kiosk_id
+            )
             return {
                 "action": "CHECK_OUT",
                 "logged": True,
@@ -71,7 +75,9 @@ def evaluate_recognition(
             }
 
     status = classify_punctuality(now)
-    record = insert_log(employee_id, "CHECK_IN", status, confidence)
+    record = insert_log(
+        employee_id, "CHECK_IN", status, confidence, kiosk_id=kiosk_id
+    )
     label = "On Time" if status == "ON_TIME" else "Late"
     return {
         "action": "CHECK_IN",

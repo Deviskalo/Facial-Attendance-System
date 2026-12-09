@@ -133,8 +133,53 @@ def init_db() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_mobile_access_tokens_user
                 ON mobile_access_tokens(user_id);
+
+            CREATE TABLE IF NOT EXISTS kiosks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                location TEXT NOT NULL,
+                device_id TEXT NOT NULL UNIQUE,
+                camera_device TEXT,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                last_seen TIMESTAMP,
+                token_hash TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS kiosk_settings (
+                kiosk_id INTEGER PRIMARY KEY,
+                camera_device TEXT,
+                camera_resolution TEXT DEFAULT '640x480',
+                camera_fps INTEGER DEFAULT 30,
+                audio_enabled INTEGER NOT NULL DEFAULT 0,
+                welcome_message TEXT,
+                FOREIGN KEY (kiosk_id) REFERENCES kiosks(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS kiosk_status (
+                kiosk_id INTEGER PRIMARY KEY,
+                status TEXT NOT NULL,
+                last_heartbeat TIMESTAMP,
+                error_message TEXT,
+                FOREIGN KEY (kiosk_id) REFERENCES kiosks(id) ON DELETE CASCADE
+            );
             """
         )
+
+        # Migration: add kiosk_id to attendance_logs for existing databases
+        log_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(attendance_logs)").fetchall()
+        }
+        if "kiosk_id" not in log_columns:
+            conn.execute(
+                "ALTER TABLE attendance_logs ADD COLUMN kiosk_id INTEGER"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_attendance_logs_kiosk_id "
+                "ON attendance_logs(kiosk_id)"
+            )
+
         audit_columns = {
             row["name"]
             for row in conn.execute("PRAGMA table_info(attendance_log_audit)").fetchall()
@@ -144,6 +189,13 @@ def init_db() -> None:
                 "ALTER TABLE attendance_log_audit "
                 "ADD COLUMN reason TEXT NOT NULL DEFAULT ''"
             )
+
+        # Migration: add a pairing token hash to kiosks for existing databases
+        kiosk_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(kiosks)").fetchall()
+        }
+        if "token_hash" not in kiosk_columns:
+            conn.execute("ALTER TABLE kiosks ADD COLUMN token_hash TEXT")
 
         # Ensure employees table has role and consent columns for student use
         emp_columns = {row["name"] for row in conn.execute("PRAGMA table_info(employees)").fetchall()}
@@ -487,14 +539,15 @@ def insert_log(
     status: str,
     confidence_score: Optional[float] = None,
     timestamp: Optional[str] = None,
+    kiosk_id: Optional[int] = None,
 ) -> dict[str, Any]:
     ts = timestamp or _now()
     with get_db() as conn:
         cur = conn.execute(
             "INSERT INTO attendance_logs "
-            "(employee_id, timestamp, event_type, status, confidence_score) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (employee_id, ts, event_type, status, confidence_score),
+            "(employee_id, timestamp, event_type, status, confidence_score, kiosk_id) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (employee_id, ts, event_type, status, confidence_score, kiosk_id),
         )
         log_id = cur.lastrowid
     return {
@@ -504,6 +557,7 @@ def insert_log(
         "event_type": event_type,
         "status": status,
         "confidence_score": confidence_score,
+        "kiosk_id": kiosk_id,
     }
 
 
@@ -685,6 +739,7 @@ def query_logs(
     end_date: Optional[str] = None,
     department: Optional[str] = None,
     status: Optional[str] = None,
+    kiosk_id: Optional[int] = None,
 ) -> list[dict[str, Any]]:
     sql = (
         "SELECT l.*, e.name, e.department "
@@ -705,6 +760,9 @@ def query_logs(
     if status:
         sql += " AND l.status = ?"
         params.append(status)
+    if kiosk_id is not None:
+        sql += " AND l.kiosk_id = ?"
+        params.append(kiosk_id)
     sql += " ORDER BY l.timestamp DESC, l.id DESC"
     with get_db() as conn:
         return [dict(row) for row in conn.execute(sql, params).fetchall()]
@@ -1066,3 +1124,202 @@ def delete_class(class_id: int) -> None:
 def update_class(class_id: int, name: str) -> None:
     with get_db() as conn:
         conn.execute("UPDATE classes SET name = ? WHERE id = ?", (name, class_id))
+
+
+# ---------------------------------------------------------------------------
+# Kiosk management (multi-kiosk support)
+# ---------------------------------------------------------------------------
+
+def create_kiosk(
+    name: str,
+    location: str,
+    device_id: str,
+    camera_device: Optional[str] = None,
+) -> dict[str, Any]:
+    """Create a new kiosk registration."""
+    created = _now()
+    with get_db() as conn:
+        cur = conn.execute(
+            "INSERT INTO kiosks (name, location, device_id, camera_device, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (name, location, device_id, camera_device, created),
+        )
+        kiosk_id = cur.lastrowid
+    # Initialize default settings and status
+    upsert_kiosk_settings(
+        kiosk_id,
+        camera_resolution="640x480",
+        camera_fps=30,
+        audio_enabled=0,
+        welcome_message="",
+    )
+    set_kiosk_status(kiosk_id, "offline")
+    return {
+        "id": kiosk_id,
+        "name": name,
+        "location": location,
+        "device_id": device_id,
+        "camera_device": camera_device,
+        "is_active": 1,
+        "created_at": created,
+        "last_seen": None,
+    }
+
+
+def _public_kiosk(row: sqlite3.Row) -> dict[str, Any]:
+    """Return a kiosk row without its token hash, plus a paired flag."""
+    data = dict(row)
+    data["paired"] = bool(data.pop("token_hash", None))
+    return data
+
+
+def list_kiosks() -> list[dict[str, Any]]:
+    """List all kiosks ordered by name."""
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM kiosks ORDER BY name"
+        ).fetchall()
+    return [_public_kiosk(row) for row in rows]
+
+
+def get_kiosk(kiosk_id: int) -> Optional[dict[str, Any]]:
+    """Get a kiosk by ID, without its token hash."""
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT * FROM kiosks WHERE id = ?", (kiosk_id,)
+        ).fetchone()
+    return _public_kiosk(row) if row else None
+
+
+def get_kiosk_token_hash(kiosk_id: int) -> Optional[str]:
+    """Get the stored pairing token hash for a kiosk."""
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT token_hash FROM kiosks WHERE id = ?", (kiosk_id,)
+        ).fetchone()
+    return row["token_hash"] if row else None
+
+
+def set_kiosk_token(kiosk_id: int, token_hash: Optional[str]) -> None:
+    """Store or clear the pairing token hash for a kiosk."""
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE kiosks SET token_hash = ? WHERE id = ?",
+            (token_hash, kiosk_id),
+        )
+
+
+def get_kiosk_by_device_id(device_id: str) -> Optional[dict[str, Any]]:
+    """Get a kiosk by its device fingerprint."""
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT * FROM kiosks WHERE device_id = ?", (device_id,)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def update_kiosk(kiosk_id: int, **fields: Any) -> None:
+    """Update kiosk fields. Allowed: name, location, camera_device, is_active."""
+    allowed = {"name", "location", "camera_device", "is_active"}
+    changes = {key: value for key, value in fields.items() if key in allowed}
+    if not changes:
+        return
+    assignments = ", ".join(f"{key} = ?" for key in changes)
+    with get_db() as conn:
+        conn.execute(
+            f"UPDATE kiosks SET {assignments} WHERE id = ?",
+            [*changes.values(), kiosk_id],
+        )
+
+
+def delete_kiosk(kiosk_id: int) -> None:
+    """Delete a kiosk and its settings/status records."""
+    with get_db() as conn:
+        conn.execute("DELETE FROM kiosk_settings WHERE kiosk_id = ?", (kiosk_id,))
+        conn.execute("DELETE FROM kiosk_status WHERE kiosk_id = ?", (kiosk_id,))
+        conn.execute("DELETE FROM kiosks WHERE id = ?", (kiosk_id,))
+
+
+def update_kiosk_heartbeat(kiosk_id: int) -> None:
+    """Update the last_seen timestamp for a kiosk."""
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE kiosks SET last_seen = ? WHERE id = ?",
+            (_now(), kiosk_id),
+        )
+
+
+def set_kiosk_status(
+    kiosk_id: int,
+    status: str,
+    error_message: Optional[str] = None,
+) -> None:
+    """Set or update the operational status of a kiosk."""
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT kiosk_id FROM kiosk_status WHERE kiosk_id = ?",
+            (kiosk_id,),
+        ).fetchone()
+        if row:
+            conn.execute(
+                "UPDATE kiosk_status SET status = ?, last_heartbeat = ?, "
+                "error_message = ? WHERE kiosk_id = ?",
+                (status, _now(), error_message, kiosk_id),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO kiosk_status (kiosk_id, status, last_heartbeat, error_message) "
+                "VALUES (?, ?, ?, ?)",
+                (kiosk_id, status, _now(), error_message),
+            )
+
+
+def get_kiosk_status(kiosk_id: int) -> Optional[dict[str, Any]]:
+    """Get the current status record for a kiosk."""
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT * FROM kiosk_status WHERE kiosk_id = ?", (kiosk_id,)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def upsert_kiosk_settings(kiosk_id: int, **fields: Any) -> None:
+    """Create or update kiosk-specific settings."""
+    allowed = {
+        "camera_device",
+        "camera_resolution",
+        "camera_fps",
+        "audio_enabled",
+        "welcome_message",
+    }
+    changes = {key: value for key, value in fields.items() if key in allowed}
+    if not changes:
+        return
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT kiosk_id FROM kiosk_settings WHERE kiosk_id = ?",
+            (kiosk_id,),
+        ).fetchone()
+        if row:
+            assignments = ", ".join(f"{key} = ?" for key in changes)
+            conn.execute(
+                f"UPDATE kiosk_settings SET {assignments} WHERE kiosk_id = ?",
+                [*changes.values(), kiosk_id],
+            )
+        else:
+            columns = ", ".join(changes.keys())
+            placeholders = ", ".join("?" for _ in changes)
+            conn.execute(
+                f"INSERT INTO kiosk_settings (kiosk_id, {columns}) "
+                f"VALUES (?, {placeholders})",
+                [kiosk_id, *changes.values()],
+            )
+
+
+def get_kiosk_settings(kiosk_id: int) -> Optional[dict[str, Any]]:
+    """Get kiosk-specific settings."""
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT * FROM kiosk_settings WHERE kiosk_id = ?", (kiosk_id,)
+        ).fetchone()
+    return dict(row) if row else None

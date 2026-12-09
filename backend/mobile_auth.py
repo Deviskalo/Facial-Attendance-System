@@ -150,3 +150,19 @@ def mobile_user_payload(user: dict[str, Any]) -> dict[str, Any]:
         "display_name": user["display_name"],
         "role": user["role"],
     }
+
+
+def require_mobile_role(user: dict[str, Any], required: str) -> None:
+    """Raise 403 if the mobile user does not have the required role.
+
+    Role hierarchy: reviewer < operator < admin
+    """
+    hierarchy = {"reviewer": 0, "operator": 1, "admin": 2}
+    user_level = hierarchy.get(user["role"], 0)
+    required_level = hierarchy.get(required, 0)
+    if user_level < required_level:
+        from fastapi import HTTPException
+        raise HTTPException(
+            status_code=403,
+            detail=f"Mobile role '{user['role']}' is not authorized for this action. Required: {required}.",
+        )

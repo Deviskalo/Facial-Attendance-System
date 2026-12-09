@@ -8,11 +8,14 @@
   const serviceStatusEl = document.getElementById("kiosk-service-status");
   const ctx = canvas.getContext("2d");
   const proto = location.protocol === "https:" ? "wss" : "ws";
+  const kioskToken = window.kioskToken || null;
   let socket;
   let cameraStream;
   let lastToast = 0;
   let sendBusy = false;
+  let authorized = false;
   let lastOverlay = { faces: [], frame_size: [1280, 720] };
+  let reconnectTimer = null;
 
   function setStatus(element, state, message) {
     element.className = "status-item " + state;
@@ -42,22 +45,44 @@
     setTimeout(() => toastEl.classList.remove("show"), 3200);
   }
 
-  function connect() {
+  function connect(kioskId) {
+    clearTimeout(reconnectTimer);
+    const path = kioskId ? `/ws/kiosk/${kioskId}` : "/ws/kiosk";
+    authorized = false;
     setStatus(serviceStatusEl, "warning", "Connecting to attendance service");
-    socket = new WebSocket(`${proto}://${location.host}/ws/kiosk`);
+    socket = new WebSocket(`${proto}://${location.host}${path}`);
     socket.binaryType = "arraybuffer";
     socket.onopen = () => {
-      setStatus(serviceStatusEl, "ready", "Attendance service connected");
+      if (kioskToken) {
+        socket.send(JSON.stringify({ type: "auth", token: kioskToken }));
+        setStatus(serviceStatusEl, "warning", "Authorizing this kiosk");
+        return;
+      }
+      setStatus(serviceStatusEl, "warning", "Waiting for this device to be allowed");
     };
     socket.onerror = () => {
       setStatus(serviceStatusEl, "error", "Attendance service connection error");
     };
-    socket.onclose = () => {
+    socket.onclose = (ev) => {
+      authorized = false;
+      if (ev.code === 1008) {
+        setStatus(serviceStatusEl, "error", "Kiosk not paired · open the pairing link from Admin → Kiosks, then reload");
+        return;
+      }
       setStatus(serviceStatusEl, "error", "Service disconnected · reconnecting");
-      setTimeout(connect, 1200);
+      reconnectTimer = setTimeout(() => connect(kioskId), 1200);
     };
     socket.onmessage = (ev) => {
       const data = JSON.parse(ev.data);
+      if (data.type === "auth") {
+        authorized = Boolean(data.ok);
+        if (authorized) {
+          setStatus(serviceStatusEl, "ready", "Attendance service connected");
+        } else {
+          setStatus(serviceStatusEl, "error", "Kiosk token rejected · create a new pairing link");
+        }
+        return;
+      }
       lastOverlay = data;
       updateOverlays();
       if (data.toast) showToast(data.toast);
@@ -138,7 +163,7 @@
     });
     const scratch = document.createElement("canvas");
     setInterval(() => {
-      if (!socket || socket.readyState !== 1 || sendBusy) return;
+      if (!socket || socket.readyState !== 1 || sendBusy || !authorized) return;
       if (!video.videoWidth) return;
       scratch.width = 640;
       scratch.height = Math.round((video.videoHeight / video.videoWidth) * 640) || 360;
@@ -163,7 +188,15 @@
     requestAnimationFrame(loop);
   }
 
-  connect();
+  const kioskId = window.kioskId || null;
+  connect(kioskId);
+
+  window.kioskStream = {
+    reconnect: (id) => {
+      connect(id);
+    },
+  };
+
   startCamera().catch((err) => {
     setStatus(cameraStatusEl, "error", "Camera unavailable");
     toastEl.textContent = "Camera unavailable: " + err.message;

@@ -1,0 +1,164 @@
+{% extends "admin/base.html" %}
+{% block title %}Kiosks{% endblock %}
+{% block content %}
+<div class="topbar">
+  <h1>Kiosks</h1>
+  <p class="muted">Manage and monitor attendance kiosks across multiple entry points.</p>
+</div>
+
+<div class="panel">
+  <p class="muted">
+    A kiosk needs a pairing link before it can send camera frames. Open the link once on the
+    kiosk device; the device keeps the token and reconnects without an admin sign-in.
+  </p>
+  <pre id="pairing-output" class="muted" style="display:none; white-space:pre-wrap; padding:12px; border-radius:8px; background:rgba(0,0,0,0.15);"></pre>
+  <h3>Add a kiosk</h3>
+  <div class="row">
+    <input id="new-kiosk-name" type="text" maxlength="120" placeholder="Name, e.g. Main Entrance">
+    <input id="new-kiosk-location" type="text" maxlength="200" placeholder="Location, e.g. Building A">
+    <button class="btn" type="button" id="add-kiosk">Add kiosk</button>
+  </div>
+</div>
+
+<div class="panel">
+  <table>
+    <thead>
+      <tr>
+        <th scope="col">Name</th>
+        <th scope="col">Location</th>
+        <th scope="col">Status</th>
+        <th scope="col">Last Seen</th>
+        <th scope="col">Device ID</th>
+        <th scope="col">Pairing</th>
+        <th scope="col">Actions</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for kiosk in kiosks %}
+      <tr>
+        <td>{{ kiosk.name }}</td>
+        <td>{{ kiosk.location }}</td>
+        <td>
+          <span class="tag {{ 'known' if kiosk.status == 'online' else 'error' }}">
+            {{ kiosk.status | title }}
+          </span>
+        </td>
+        <td>{{ kiosk.last_heartbeat or "Never" }}</td>
+        <td class="muted">{{ kiosk.device_id[:16] }}...</td>
+        <td>
+          <span class="pair-state">{{ "Paired" if kiosk.paired else "Not paired" }}</span>
+        </td>
+        <td>
+          <div class="row">
+            <button class="btn secondary" type="button" data-pair="{{ kiosk.id }}">New pairing link</button>
+            {% if kiosk.paired %}
+            <button class="btn secondary" type="button" data-unpair="{{ kiosk.id }}">Unpair</button>
+            {% endif %}
+            {% if kiosk.status == 'online' %}
+            <a class="btn secondary" href="/api/kiosks/{{ kiosk.id }}/settings">Settings</a>
+            {% endif %}
+          </div>
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7" class="muted">No kiosks registered yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="panel" style="margin-top:16px">
+  <h3>Kiosk Registration</h3>
+  <p class="muted">When a kiosk first visits <code>/kiosk</code>, it must be registered with a name and location. The device fingerprint is derived from browser characteristics and does not store personal data. Only the token hash is stored on the server; the token itself is shown once.</p>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+  (function () {
+    const output = document.getElementById("pairing-output");
+
+    function show(text) {
+      output.textContent = text;
+      output.style.display = "block";
+    }
+
+    const addButton = document.getElementById("add-kiosk");
+    if (addButton) {
+      addButton.addEventListener("click", async function () {
+        const name = document.getElementById("new-kiosk-name").value.trim();
+        const location = document.getElementById("new-kiosk-location").value.trim();
+        if (!name || !location) {
+          show("Enter a name and a location for the kiosk.");
+          return;
+        }
+        addButton.disabled = true;
+        try {
+          const response = await fetch("/api/kiosks", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: name, location: location }),
+          });
+          const data = await response.json().catch(function () { return {}; });
+          if (!response.ok) {
+            throw new Error(data.detail || "Could not add the kiosk.");
+          }
+          window.location.reload();
+        } catch (err) {
+          show(err.message);
+          addButton.disabled = false;
+        }
+      });
+    }
+
+    document.querySelectorAll("[data-pair]").forEach(function (button) {
+      button.addEventListener("click", async function () {
+        const kioskId = button.getAttribute("data-pair");
+        button.disabled = true;
+        try {
+          const response = await fetch("/api/kiosks/" + kioskId + "/token", {
+            method: "POST",
+            credentials: "same-origin",
+          });
+          const data = await response.json().catch(function () { return {}; });
+          if (!response.ok) {
+            throw new Error(data.detail || "Could not create a pairing link.");
+          }
+          show(
+            "Open this link once on the kiosk device, then keep it private:\n" +
+              location.origin + data.path +
+              "\n\nIt replaces any earlier token for this kiosk."
+          );
+        } catch (err) {
+          show(err.message);
+        } finally {
+          button.disabled = false;
+        }
+      });
+    });
+
+    document.querySelectorAll("[data-unpair]").forEach(function (button) {
+      button.addEventListener("click", async function () {
+        const kioskId = button.getAttribute("data-unpair");
+        if (!confirm("Stop this kiosk from connecting with its current token?")) return;
+        button.disabled = true;
+        try {
+          const response = await fetch("/api/kiosks/" + kioskId + "/token", {
+            method: "DELETE",
+            credentials: "same-origin",
+          });
+          if (!response.ok) throw new Error("Could not revoke the pairing token.");
+          const row = button.closest("tr");
+          const state = row && row.querySelector(".pair-state");
+          if (state) state.textContent = "Not paired";
+          button.remove();
+          show("Token revoked. Make a new pairing link to reconnect this kiosk.");
+        } catch (err) {
+          show(err.message);
+          button.disabled = false;
+        }
+      });
+    });
+  })();
+</script>
+{% endblock %}
