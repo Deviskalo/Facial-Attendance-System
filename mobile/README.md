@@ -19,6 +19,33 @@ npm start
 
 Press `a` in the Expo terminal to open an Android emulator, or scan the QR code with a compatible Expo development app. Install a development or production build: native Bonjour discovery is unavailable in Expo Go. On the login screen, the app searches the current Wi-Fi network and fills in a discovered HTTPS attendance host after validating its certificate and health endpoint. Local-network permission must be allowed. You can still enter a trusted HTTPS address manually. The server must have a mobile account created by an administrator.
 
+## Build a preview APK with EAS
+
+The cloud build makes an installable APK from the `preview` profile in `eas.json`. You need an Expo account, a login with `npx eas-cli login`, and the project ID in `app.json`.
+
+From `mobile/`:
+
+```powershell
+npx eas-cli build -p android --profile preview
+```
+
+Add `--non-interactive` for a scripted run, or `--no-wait` to start the build and return at once. The first build asks EAS to create an Android keystore. Let EAS keep the keystore and never commit it.
+
+To find the download link:
+
+1. Open the build page that the command prints, or open https://expo.dev and select the project and the build.
+2. Copy the APK link from the **Artifacts** section, or run `npx eas-cli build:list` and use the link in the output.
+
+The link points to a signed APK. It is a test build, not a Play Store release, and the link expires after a time.
+
+To install on an Android phone:
+
+1. Open the APK link in the phone's browser and download the file.
+2. If Android blocks the install, open **Settings > Apps > Special access > Install unknown apps**, then allow the app you downloaded with, such as Chrome or Files.
+3. Open the downloaded APK and confirm the install. If a Play Protect warning appears, choose to install anyway.
+
+No school CA is inside this APK unless you build with `MOBILE_TRUSTED_CA_FILE` set. So discovery of the `.local` host fails the certificate check. Type the full HTTPS host address by hand on the login screen, for example `https://attendance-host.local:8443`.
+
 ## Secure local Wi-Fi discovery
 
 The host advertises `_faceattendance._tcp.local` only when launched with TLS configured. Use a school-managed CA to issue a server certificate whose DNS Subject Alternative Name is the host's discovery name, such as `attendance-host.local`. The devices must trust that CA. The host name must also resolve through mDNS on the target network; test this on the oldest supported Android and iOS devices before deployment.
