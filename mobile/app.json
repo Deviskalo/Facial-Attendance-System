@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Face Attendance",
+    "name": "Face Attendance Mobile",
     "slug": "face-attendance",
     "scheme": "faceattendance",
     "version": "1.0.0",
@@ -33,6 +33,13 @@
     "plugins": [
       "expo-router",
       "./plugins/withLocalServerCA",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Face Attendance uses the camera to recognize a face at the kiosk.",
+          "recordAudioAndroid": false
+        }
+      ],
       [
         "expo-secure-store",
         {

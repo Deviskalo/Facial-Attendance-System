@@ -39,7 +39,7 @@ export default function LoginScreen() {
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <View style={styles.brand}>
           <View style={styles.brandMark}><Text style={styles.brandMarkText}>FA</Text></View>
-          <Text style={styles.brandName}>FIELD ATTENDANCE</Text>
+          <Text style={styles.brandName}>FACE ATTENDANCE KIOSK</Text>
         </View>
         <Heading
           eyebrow="SCHOOL MANAGEMENT"
@@ -91,7 +91,7 @@ export default function LoginScreen() {
         <Text style={styles.security}>
           Your password is sent only to your configured HTTPS server. The access token is stored in this device’s secure storage.
         </Text>
-        <Text style={styles.footer}>Read-only mobile access · Face Attendance Host</Text>
+        <Text style={styles.footer}>Kiosk check-in and read-only access · Face Attendance Host</Text>
       </ScrollView>
     </KeyboardAvoidingView>
   );

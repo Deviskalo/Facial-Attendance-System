@@ -21,7 +21,7 @@ type AuthContextValue = {
   startupError: string | null;
   signIn: (serverUrl: string, username: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
-  request: <T>(path: string) => Promise<T>;
+  request: <T>(path: string, init?: RequestInit) => Promise<T>;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -155,12 +155,12 @@ export function AuthProvider({ children }: PropsWithChildren) {
   }, [clearLocalSession, serverUrl, token]);
 
   const request = useCallback(
-    async <T,>(path: string): Promise<T> => {
+    async <T,>(path: string, init?: RequestInit): Promise<T> => {
       if (!token || !serverUrl) {
         throw new ApiError('Sign in to continue.', 401);
       }
       try {
-        return await fetchJson<T>(serverUrl, path, token);
+        return await fetchJson<T>(serverUrl, path, token, init);
       } catch (error) {
         if (error instanceof ApiError && error.status === 401) {
           await clearLocalSession();

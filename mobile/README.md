@@ -19,6 +19,19 @@ npm start
 
 Press `a` in the Expo terminal to open an Android emulator, or scan the QR code with a compatible Expo development app. Install a development or production build: native Bonjour discovery is unavailable in Expo Go. On the login screen, the app searches the current Wi-Fi network and fills in a discovered HTTPS attendance host after validating its certificate and health endpoint. Local-network permission must be allowed. You can still enter a trusted HTTPS address manually. The server must have a mobile account created by an administrator.
 
+## Kiosk mode
+
+The first tab, **Kiosk**, turns the phone into a second attendance kiosk. It uses the front camera and marks check-in and check-out, the same way the desktop kiosk does. This helps when many people wait at the main kiosk.
+
+How to use it:
+
+1. Sign in with a mobile account that has the operator or admin role. Reviewer accounts cannot mark attendance.
+2. Tap **Scan my face** and hold the phone so one face fills the frame.
+3. Read the result: the name, then Check-in with On time or Late, Check-out, or a message such as Already marked, Unknown, or More than one face.
+4. Tap **Next person** for the next student.
+
+The phone sends one JPEG photo to `POST /api/v1/mobile/kiosk/check-in` on the host. The host runs the face engine, so the phone does no recognition. The logic is the same as the desktop kiosk: the detection cooldown stops a second mark, and a check-in becomes a check-out after the checkout gap. Events also appear in the live activity feed of the admin panel.
+
 ## Build a preview APK with EAS
 
 The cloud build makes an installable APK from the `preview` profile in `eas.json`. You need an Expo account, a login with `npx eas-cli login`, and the project ID in `app.json`.
@@ -70,15 +83,17 @@ For Android builds, use the standard Expo/EAS workflow after configuring the app
 
 ## Security behavior
 
-- Login uses an individual mobile account with the admin, operator, or reviewer role.
+- Login uses an individual mobile account with the admin, operator, or reviewer role. Only operator and admin accounts can use kiosk check-in.
 - The API base address must be HTTPS; the app will not allow an HTTP override.
 - Local discovery is automatic on native builds and uses mDNS; a discovered server is selected only after normal HTTPS certificate validation succeeds.
 - The bearer token is stored with `expo-secure-store` and removed when the server reports an expired or revoked session.
+- The kiosk tab sends photos to the host for recognition and keeps no face image on the phone.
 - People and attendance lists are read-only and paginated. Face images, face embeddings, consent values, and recognition confidence are not displayed.
 - Logging out clears the local token immediately and then asks the host to revoke it. If the host is unreachable, the token expires automatically after eight hours.
 
 ## Current screens
 
+- **Kiosk:** front camera check-in and check-out for one face at a time.
 - **Overview:** today's student attendance metrics and class summaries.
 - **People:** searchable, role-filtered directory with class membership.
 - **Attendance:** newest-first attendance activity.

@@ -19,6 +19,7 @@ export default function TabLayout() {
         sceneStyle: { backgroundColor: colors.background },
       }}
     >
+      <Tabs.Screen name="kiosk" options={{ title: 'Kiosk', tabBarLabel: 'Kiosk' }} />
       <Tabs.Screen name="index" options={{ title: 'Overview', tabBarLabel: 'Overview' }} />
       <Tabs.Screen name="people" options={{ title: 'People', tabBarLabel: 'People' }} />
       <Tabs.Screen name="attendance" options={{ title: 'Attendance', tabBarLabel: 'Attendance' }} />

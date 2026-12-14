@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import csv
 import hashlib
 import io
@@ -733,6 +734,123 @@ async def mobile_api_correct_attendance(
 
     db.update_log(log_id, reason=reason, **fields)
     return {"ok": True}
+
+
+MOBILE_KIOSK_MAX_IMAGE_BYTES = 6 * 1024 * 1024
+
+
+@app.post("/api/v1/mobile/kiosk/check-in")
+async def mobile_api_kiosk_check_in(request: Request) -> dict[str, Any]:
+    """Mark attendance from a phone camera frame.
+
+    A paired kiosk sends frames over a socket. This endpoint gives the mobile
+    app the same check-in for one photo, so a busy school can open a second
+    kiosk on a phone.
+    """
+    require_secure_mobile_transport(request)
+    user, _ = authenticate_bearer_token(request)
+    require_mobile_role(user, "operator")
+
+    try:
+        payload = await request.json()
+    except json.JSONDecodeError as exc:
+        raise HTTPException(400, "Request body must be valid JSON.") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "Request body must be a JSON object.")
+
+    image = payload.get("image")
+    if not isinstance(image, str) or not image.strip():
+        raise HTTPException(400, "image must be a base64 JPEG data URL.")
+    try:
+        raw = _decode_data_url(image)
+    except (binascii.Error, ValueError) as exc:
+        raise HTTPException(400, "image must be valid base64 data.") from exc
+    if not raw or len(raw) > MOBILE_KIOSK_MAX_IMAGE_BYTES:
+        raise HTTPException(413, "The photo is too large. Use a smaller frame.")
+
+    frame = await asyncio.to_thread(decode_image, raw)
+    if frame is None:
+        raise HTTPException(400, "Could not decode the photo.")
+
+    try:
+        analysis = await asyncio.to_thread(analyze_frame, frame)
+    except Exception as exc:
+        logger.exception("Mobile kiosk face analysis failed.")
+        raise HTTPException(
+            503, "The face engine is not ready on the attendance host."
+        ) from exc
+
+    quality = analysis["quality"]
+    if quality["face_count"] == 0:
+        return {
+            "result": "NO_FACE",
+            "message": "No face found. Center your face and try again.",
+            "quality": quality,
+        }
+    if quality["face_count"] > 1:
+        return {
+            "result": "MULTIPLE_FACES",
+            "message": "More than one face is in view. Only one person at a time.",
+            "quality": quality,
+        }
+
+    match = await asyncio.to_thread(
+        match_embedding, analysis["faces"][0]["embedding"]
+    )
+    if not match["matched"]:
+        await hub.broadcast(
+            {
+                "kind": "unknown",
+                "name": "Unknown",
+                "kiosk_name": "Mobile kiosk",
+                "message": "Unrecognized face",
+            }
+        )
+        return {
+            "result": "UNKNOWN",
+            "message": "Face not recognized. Ask an administrator to enroll you.",
+            "confidence": match["confidence"],
+            "quality": quality,
+        }
+
+    employee = db.get_employee(match["employee_id"])
+    name = employee["name"] if employee else match["employee_id"]
+    outcome = await asyncio.to_thread(
+        evaluate_recognition, match["employee_id"], match["confidence"]
+    )
+
+    if outcome["action"] == "ALREADY_MARKED":
+        message = f"Already marked — {name}"
+        label = None
+    elif outcome["action"] == "CHECK_OUT":
+        message = f"Goodbye, {name}! Checked out."
+        label = "Check-out"
+    else:
+        label = "On time" if outcome["status"] == "ON_TIME" else "Late"
+        message = f"Welcome, {name}! {label}."
+
+    if outcome["logged"]:
+        await hub.broadcast(
+            {
+                "kind": "known",
+                "name": name,
+                "employee_id": match["employee_id"],
+                "kiosk_name": "Mobile kiosk",
+                "message": label or outcome["event_type"],
+            }
+        )
+
+    return {
+        "result": outcome["action"],
+        "logged": outcome["logged"],
+        "name": name,
+        "employee_id": match["employee_id"],
+        "event_type": outcome["event_type"],
+        "status": outcome["status"],
+        "message": message,
+        "confidence": match["confidence"],
+        "quality": quality,
+    }
 
 
 # ---------------------------------------------------------------------------
