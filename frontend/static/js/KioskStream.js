@@ -139,18 +139,40 @@
     overlaysEl.replaceChildren(...boxes);
   }
 
+  const cameraSettings = window.kioskCameraSettings || {};
+
   async function startCamera() {
+    if (cameraSettings.camera_enabled === "false") {
+      setStatus(cameraStatusEl, "warning", "Camera disabled in settings");
+      return;
+    }
     if (!window.isSecureContext) {
       throw new Error(
         "This page is using HTTP on a network address. Use the desktop app, open it on this computer via localhost, or serve it over HTTPS for other devices."
       );
     }
+    setStatus(cameraStatusEl, "warning", "Starting camera");
+    if (cameraSettings.camera_source === "url" && cameraSettings.camera_url) {
+      video.crossOrigin = "anonymous";
+      video.src = cameraSettings.camera_url;
+      await video.play();
+      setStatus(cameraStatusEl, "ready", "Network camera ready");
+      return;
+    }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       throw new Error("Camera access is unavailable in this browser.");
     }
-    setStatus(cameraStatusEl, "warning", "Starting camera");
+    const videoConstraints = {
+      width: { ideal: 1280 },
+      height: { ideal: 720 },
+    };
+    if (cameraSettings.camera_device_id) {
+      videoConstraints.deviceId = { exact: cameraSettings.camera_device_id };
+    } else {
+      videoConstraints.facingMode = "user";
+    }
     cameraStream = await navigator.mediaDevices.getUserMedia({
-      video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" },
+      video: videoConstraints,
       audio: false,
     });
     video.srcObject = cameraStream;

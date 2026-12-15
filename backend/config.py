@@ -60,6 +60,10 @@ DEFAULT_SETTINGS = {
     "backup_interval_hours": "24",
     "backup_retention_count": "14",
     "backup_directory": str(BACKUPS_DIR),
+    "camera_enabled": "true",
+    "camera_source": "device",
+    "camera_device_id": "",
+    "camera_url": "",
 }
 
 POSE_LABELS = ("center", "left", "right", "up", "down")

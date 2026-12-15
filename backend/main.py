@@ -1183,7 +1183,14 @@ async def api_kiosk_revoke_token(
 
 @app.get("/kiosk", response_class=HTMLResponse)
 async def kiosk(request: Request) -> HTMLResponse:
-    return _render(request, "kiosk.html")
+    settings = db.get_all_settings()
+    camera_settings = {
+        "camera_enabled": settings.get("camera_enabled", "true"),
+        "camera_source": settings.get("camera_source", "device"),
+        "camera_device_id": settings.get("camera_device_id", ""),
+        "camera_url": settings.get("camera_url", ""),
+    }
+    return _render(request, "kiosk.html", {"camera_settings": camera_settings})
 
 
 @app.get("/admin", response_class=HTMLResponse)
@@ -2055,6 +2062,10 @@ async def api_save_settings(request: Request):
         "backup_interval_hours",
         "backup_retention_count",
         "backup_directory",
+        "camera_enabled",
+        "camera_source",
+        "camera_device_id",
+        "camera_url",
     }
     updates = {k: str(v) for k, v in payload.items() if k in allowed}
     if "automatic_backups_enabled" in updates:
@@ -2087,6 +2098,26 @@ async def api_save_settings(request: Request):
         except OSError as exc:
             raise HTTPException(400, f"Cannot use backup folder: {exc}") from exc
         updates["backup_directory"] = directory
+    if "camera_enabled" in updates:
+        enabled = updates["camera_enabled"].lower()
+        if enabled not in {"true", "false"}:
+            raise HTTPException(400, "Camera must be enabled or disabled.")
+        updates["camera_enabled"] = enabled
+    if "camera_source" in updates:
+        source = updates["camera_source"].strip().lower()
+        if source not in {"device", "url"}:
+            raise HTTPException(400, "Choose a valid camera source.")
+        updates["camera_source"] = source
+    if "camera_device_id" in updates:
+        device_id = updates["camera_device_id"].strip()
+        if len(device_id) > 200:
+            raise HTTPException(400, "Camera device id must be 200 characters or fewer.")
+        updates["camera_device_id"] = device_id
+    if "camera_url" in updates:
+        url = updates["camera_url"].strip()
+        if len(url) > 500:
+            raise HTTPException(400, "Camera URL must be 500 characters or fewer.")
+        updates["camera_url"] = url
     db.set_settings(updates)
     return _public_settings()
 

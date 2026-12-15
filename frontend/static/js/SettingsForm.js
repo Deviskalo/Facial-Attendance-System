@@ -91,6 +91,52 @@
     setTimeout(loopCalib, 700);
   }
 
+  const sourceSelect = document.getElementById("camera_source");
+  const deviceSelect = document.getElementById("camera_device_id");
+  const urlInput = document.getElementById("camera_url");
+  const refreshButton = document.getElementById("refresh-cameras");
+
+  function updateCameraFields() {
+    const useUrl = sourceSelect && sourceSelect.value === "url";
+    if (urlInput) urlInput.disabled = !useUrl;
+    if (deviceSelect) deviceSelect.disabled = useUrl;
+  }
+
+  async function refreshCameras() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+    try {
+      await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+    } catch (err) {
+      // Permission may already be granted or denied; still try to list devices.
+    }
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const cameras = devices.filter((device) => device.kind === "videoinput");
+    const selected = deviceSelect.value;
+    deviceSelect.replaceChildren();
+    const defaultOption = document.createElement("option");
+    defaultOption.value = "";
+    defaultOption.textContent = "Default camera";
+    deviceSelect.appendChild(defaultOption);
+    cameras.forEach((camera, index) => {
+      const option = document.createElement("option");
+      option.value = camera.deviceId;
+      option.textContent = camera.label || `Camera ${index + 1}`;
+      if (camera.deviceId === selected) option.selected = true;
+      deviceSelect.appendChild(option);
+    });
+  }
+
+  if (sourceSelect) {
+    sourceSelect.addEventListener("change", updateCameraFields);
+    updateCameraFields();
+  }
+  if (refreshButton) {
+    refreshButton.addEventListener("click", () => {
+      refreshCameras().catch(() => {});
+    });
+  }
+  refreshCameras().catch(() => {});
+
   if (video) {
     navigator.mediaDevices
       .getUserMedia({ video: true, audio: false })

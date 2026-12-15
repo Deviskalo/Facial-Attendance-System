@@ -73,6 +73,7 @@
       window.kioskToken = kioskToken || null;
     })();
   </script>
+  <script>window.kioskCameraSettings = {{ camera_settings|tojson }};</script>
   <script src="/static/js/KioskStream.js?v=kiosk-pairing"></script>
 </body>
 </html>
