@@ -8,8 +8,9 @@ import {
   Text,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../../auth/AuthProvider';
-import { ApiError, Page, Person } from '../../lib/api';
+import { ApiError, Page, Person, SchoolClass } from '../../lib/api';
 import { ActionButton, colors, Field, Heading, Loading, Notice, Panel } from '../../components/ui';
 
 const PAGE_SIZE = 50;
@@ -18,6 +19,7 @@ type RoleFilter = (typeof ROLES)[number];
 
 export default function PeopleScreen() {
   const { request } = useAuth();
+  const insets = useSafeAreaInsets();
   const [people, setPeople] = useState<Person[]>([]);
   const [role, setRole] = useState<RoleFilter>('All');
   const [searchText, setSearchText] = useState('');
@@ -28,6 +30,8 @@ export default function PeopleScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [classes, setClasses] = useState<SchoolClass[]>([]);
+  const [classId, setClassId] = useState<number | null>(null);
 
   const load = useCallback(async (nextOffset = 0, refresh = false) => {
     if (refresh) setRefreshing(true);
@@ -35,7 +39,12 @@ export default function PeopleScreen() {
     else setLoadingMore(true);
     setError(null);
     const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(nextOffset) });
-    if (role !== 'All') params.set('role', role);
+    if (classId) {
+      params.set('role', 'STUDENT');
+      params.set('class_id', String(classId));
+    } else if (role !== 'All') {
+      params.set('role', role);
+    }
     if (search) params.set('search', search);
     try {
       const page = await request<Page<Person>>(`/api/v1/mobile/people?${params.toString()}`);
@@ -49,11 +58,33 @@ export default function PeopleScreen() {
       setRefreshing(false);
       setLoadingMore(false);
     }
-  }, [request, role, search]);
+  }, [request, role, search, classId]);
 
   useEffect(() => {
     void load(0);
   }, [load]);
+
+  useEffect(() => {
+    let active = true;
+    void request<{ items: SchoolClass[] }>('/api/v1/mobile/classes')
+      .then((result) => {
+        if (active) setClasses(result.items);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [request]);
+
+  const chooseRole = (next: RoleFilter) => {
+    setClassId(null);
+    setRole(next);
+  };
+
+  const chooseClass = (next: number | null) => {
+    setClassId(next);
+    if (next !== null) setRole('STUDENT');
+  };
 
   const applySearch = () => {
     setSearch(searchText.trim());
@@ -62,7 +93,7 @@ export default function PeopleScreen() {
   return (
     <ScrollView
       style={styles.scroll}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, { paddingTop: insets.top + 20 }]}
       keyboardShouldPersistTaps="handled"
       refreshControl={
         <RefreshControl refreshing={refreshing} onRefresh={() => void load(0, true)} tintColor={colors.accent} />
@@ -82,8 +113,8 @@ export default function PeopleScreen() {
         {ROLES.map((item) => (
           <Pressable
             key={item}
-            onPress={() => setRole(item)}
-            style={[styles.filter, role === item && styles.filterActive]}
+            onPress={() => chooseRole(item)}
+            style={[styles.filter, role === item && !classId && styles.filterActive]}
           >
             <Text style={[styles.filterText, role === item && styles.filterTextActive]}>
               {item === 'All' ? 'Everyone' : item[0] + item.slice(1).toLowerCase()}
@@ -91,6 +122,29 @@ export default function PeopleScreen() {
           </Pressable>
         ))}
       </ScrollView>
+      {classes.length > 0 && (role === 'All' || role === 'STUDENT') ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
+          <Pressable
+            onPress={() => chooseClass(null)}
+            style={[styles.filter, classId === null && styles.filterActive]}
+          >
+            <Text style={[styles.filterText, classId === null && styles.filterTextActive]}>
+              All classes
+            </Text>
+          </Pressable>
+          {classes.map((item) => (
+            <Pressable
+              key={item.id}
+              onPress={() => chooseClass(item.id)}
+              style={[styles.filter, classId === item.id && styles.filterActive]}
+            >
+              <Text style={[styles.filterText, classId === item.id && styles.filterTextActive]}>
+                {item.name}
+              </Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+      ) : null}
       {error ? <Notice message={error} /> : null}
       {loading && !people.length ? <Loading label="Loading directory…" /> : null}
       {!loading && people.length === 0 ? (

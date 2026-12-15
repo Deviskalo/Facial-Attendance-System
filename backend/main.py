@@ -69,6 +69,7 @@ from backend.auth import (
     require_admin_redirect,
     hash_password,
     set_admin_password,
+    verify_password,
 )
 from backend.config import (
     DESKTOP_MODE,
@@ -103,6 +104,7 @@ from backend.mobile_auth import (
     utc_timestamp,
 )
 from backend.mobile_discovery import close_local_mobile_discovery, start_local_mobile_discovery
+from backend.mobile_tunnel import CloudflareQuickTunnel, is_quick_tunnel_host
 
 ensure_directories()
 db.init_db()
@@ -180,6 +182,7 @@ async def _automatic_backup_loop() -> None:
 async def lifespan(app: FastAPI):
     logger.debug("Starting automatic backups for %s.", app.title)
     discovery = None
+    tunnel: CloudflareQuickTunnel | None = None
     if os.environ.get("MOBILE_TLS_ENABLED") == "1":
         try:
             discovery = await start_local_mobile_discovery()
@@ -188,6 +191,29 @@ async def lifespan(app: FastAPI):
                 "Could not advertise the local HTTPS mobile service. "
                 "The server is running, but automatic app discovery is unavailable."
             )
+    elif os.environ.get("MOBILE_TUNNEL_ENABLED") == "1":
+        target = os.environ.get("MOBILE_TUNNEL_TARGET", "").strip()
+        if target:
+            try:
+                tunnel = CloudflareQuickTunnel(target)
+                tunnel_url = await tunnel.start()
+                print(f"Mobile tunnel {tunnel_url}", flush=True)
+                try:
+                    discovery = await start_local_mobile_discovery(
+                        tunnel_url=tunnel_url
+                    )
+                except Exception:
+                    logger.exception(
+                        "Could not advertise the mobile tunnel on this Wi-Fi. "
+                        "The tunnel is running, but the app cannot find it automatically."
+                    )
+            except Exception as exc:
+                logger.exception("Could not start the Cloudflare mobile tunnel.")
+                print(
+                    "Mobile HTTPS tunnel unavailable. "
+                    f"The server is still running on this network. ({exc})",
+                    flush=True,
+                )
     backup_task = asyncio.create_task(_automatic_backup_loop())
     try:
         yield
@@ -198,6 +224,8 @@ async def lifespan(app: FastAPI):
         except asyncio.CancelledError:
             pass
         await close_local_mobile_discovery(discovery)
+        if tunnel is not None:
+            await tunnel.stop()
 
 
 app = FastAPI(
@@ -211,6 +239,20 @@ app.add_middleware(
     same_site="lax",
     max_age=60 * 60 * 12,
 )
+
+
+@app.middleware("http")
+async def restrict_public_tunnel(request: Request, call_next):
+    """A public Cloudflare tunnel may only reach the mobile API."""
+    if is_quick_tunnel_host(request.url.hostname):
+        path = request.url.path
+        if (
+            not path.startswith("/api/v1/mobile/")
+            or ".." in path.split("/")
+            or "\\" in path
+        ):
+            return JSONResponse({"detail": "Not found."}, status_code=404)
+    return await call_next(request)
 
 templates = Jinja2Templates(directory=str(ROOT_DIR / "frontend" / "templates"))
 app.mount("/static", StaticFiles(directory=str(ROOT_DIR / "frontend" / "static")), name="static")
@@ -391,6 +433,42 @@ async def download(request: Request) -> HTMLResponse:
     return _render(request, "public/download.html")
 
 
+MOBILE_RELEASE_PATH = ROOT_DIR / "mobile" / "latest-build.json"
+
+
+def _mobile_release_info() -> dict[str, Any]:
+    """Return the latest Android APK link for the public download page.
+
+    The link comes from the MOBILE_APK_URL environment variable, or from
+    mobile/latest-build.json when that variable is empty. Only HTTPS links
+    are accepted.
+    """
+    data: dict[str, Any] = {}
+    try:
+        loaded = json.loads(MOBILE_RELEASE_PATH.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            data = loaded
+    except (OSError, ValueError):
+        data = {}
+
+    raw_url = os.environ.get("MOBILE_APK_URL") or data.get("download_url") or ""
+    url = raw_url.strip() if isinstance(raw_url, str) else ""
+    available = url.startswith("https://") and len(url) <= 2000
+    return {
+        "available": available,
+        "download_url": url if available else None,
+        "build_id": data.get("build_id") if available else None,
+        "built_at": data.get("built_at") if available else None,
+        "notes": data.get("notes") if available else None,
+        "project_url": "https://expo.dev/accounts/iskalo/projects/face-attendance/builds",
+    }
+
+
+@app.get("/api/v1/mobile/app")
+async def mobile_api_app_release() -> dict[str, Any]:
+    return _mobile_release_info()
+
+
 @app.get("/api/v1/mobile/health")
 async def mobile_api_health() -> dict[str, Any]:
     return {
@@ -454,6 +532,75 @@ async def mobile_api_me(request: Request) -> dict[str, Any]:
     require_secure_mobile_transport(request)
     user, _ = authenticate_bearer_token(request)
     return mobile_user_payload(user)
+
+
+@app.patch("/api/v1/mobile/me")
+async def mobile_api_update_me(request: Request) -> dict[str, Any]:
+    require_secure_mobile_transport(request)
+    user, _ = authenticate_bearer_token(request)
+    try:
+        payload = await request.json()
+    except json.JSONDecodeError as exc:
+        raise HTTPException(400, "Request body must be valid JSON.") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "Request body must be a JSON object.")
+
+    display_name = payload.get("display_name")
+    if not isinstance(display_name, str):
+        raise HTTPException(400, "display_name is required.")
+    display_name = " ".join(display_name.split())
+    if not display_name or len(display_name) > 100:
+        raise HTTPException(
+            400, "Display name is required and must be 100 characters or fewer."
+        )
+
+    db.update_mobile_user(user["id"], display_name=display_name)
+    updated = db.get_mobile_user(user["id"]) or {**user, "display_name": display_name}
+    return mobile_user_payload(updated)
+
+
+@app.post("/api/v1/mobile/me/password")
+async def mobile_api_change_password(request: Request) -> dict[str, Any]:
+    require_secure_mobile_transport(request)
+    user, _ = authenticate_bearer_token(request)
+    try:
+        payload = await request.json()
+    except json.JSONDecodeError as exc:
+        raise HTTPException(400, "Request body must be valid JSON.") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "Request body must be a JSON object.")
+
+    current_password = payload.get("current_password")
+    new_password = payload.get("new_password")
+    if not isinstance(current_password, str) or not current_password:
+        raise HTTPException(400, "current_password is required.")
+    if not isinstance(new_password, str) or not 12 <= len(new_password) <= 256:
+        raise HTTPException(400, "New password must be 12–256 characters.")
+    if current_password == new_password:
+        raise HTTPException(400, "Choose a password that differs from the current one.")
+
+    stored = db.get_mobile_user(user["id"])
+    if not stored or not verify_password(current_password, stored["password_hash"]):
+        raise HTTPException(400, "Current password is not correct.")
+
+    password_hash = await asyncio.to_thread(hash_password, new_password)
+    db.update_mobile_user(user["id"], password_hash=password_hash)
+    db.revoke_mobile_user_tokens(user["id"], utc_timestamp())
+    access_token, expires_at = issue_access_token(user["id"])
+    return {
+        "ok": True,
+        "access_token": access_token,
+        "token_type": "bearer",
+        "expires_at": expires_at,
+    }
+
+
+@app.get("/api/v1/mobile/classes")
+async def mobile_api_classes(request: Request) -> dict[str, Any]:
+    require_secure_mobile_transport(request)
+    authenticate_bearer_token(request)
+    classes = await asyncio.to_thread(db.list_classes)
+    return {"items": [{"id": item["id"], "name": item["name"]} for item in classes]}
 
 
 def _validate_mobile_date(value: Optional[str], field: str) -> Optional[str]:

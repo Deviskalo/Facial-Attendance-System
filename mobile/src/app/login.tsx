@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../auth/AuthProvider';
 import { ActionButton, colors, Field, Heading, Notice, Panel } from '../components/ui';
 import { discoverAttendanceHost } from '../lib/discovery';
 
 export default function LoginScreen() {
   const { signIn, serverUrl, startupError } = useAuth();
+  const insets = useSafeAreaInsets();
   const [server, setServer] = useState(serverUrl);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -36,7 +38,7 @@ export default function LoginScreen() {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       style={styles.keyboard}
     >
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={[styles.content, { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 24 }]} keyboardShouldPersistTaps="handled">
         <View style={styles.brand}>
           <View style={styles.brandMark}><Text style={styles.brandMarkText}>FA</Text></View>
           <Text style={styles.brandName}>FACE ATTENDANCE KIOSK</Text>

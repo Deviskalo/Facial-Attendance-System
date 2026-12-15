@@ -9,7 +9,14 @@ import {
   useState,
 } from 'react';
 import { Platform } from 'react-native';
-import { ApiError, fetchJson, MobileUser, normalizeApiBaseUrl } from '../lib/api';
+import {
+  ApiError,
+  ChangePasswordResult,
+  fetchJson,
+  MobileUser,
+  normalizeApiBaseUrl,
+} from '../lib/api';
+import { findAttendanceHost } from '../lib/discovery';
 
 const TOKEN_KEY = 'mobile_access_token';
 const SERVER_KEY = 'mobile_server_url';
@@ -22,6 +29,8 @@ type AuthContextValue = {
   signIn: (serverUrl: string, username: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
   request: <T>(path: string, init?: RequestInit) => Promise<T>;
+  updateProfile: (displayName: string) => Promise<MobileUser>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -65,12 +74,38 @@ export function AuthProvider({ children }: PropsWithChildren) {
         setServerUrl(normalizedUrl);
         if (savedToken && normalizedUrl) {
           setToken(savedToken);
-          const currentUser = await fetchJson<MobileUser>(
-            normalizedUrl,
-            '/api/v1/mobile/me',
-            savedToken,
-          );
-          if (active) setUser(currentUser);
+          let activeUrl = normalizedUrl;
+          let currentUser: MobileUser;
+          try {
+            currentUser = await fetchJson<MobileUser>(
+              activeUrl,
+              '/api/v1/mobile/me',
+              savedToken,
+            );
+          } catch (error) {
+            // A Cloudflare quick tunnel gets a new address when the host
+            // restarts. Find the host again and keep this signed-in session.
+            if (
+              !(error instanceof ApiError) ||
+              error.status !== undefined ||
+              Platform.OS === 'web'
+            ) {
+              throw error;
+            }
+            const discoveredUrl = await findAttendanceHost();
+            if (!discoveredUrl || discoveredUrl === activeUrl) throw error;
+            currentUser = await fetchJson<MobileUser>(
+              discoveredUrl,
+              '/api/v1/mobile/me',
+              savedToken,
+            );
+            await SecureStore.setItemAsync(SERVER_KEY, discoveredUrl);
+            activeUrl = discoveredUrl;
+          }
+          if (active) {
+            setServerUrl(activeUrl);
+            setUser(currentUser);
+          }
         }
       } catch (error) {
         if (!active) return;
@@ -171,6 +206,39 @@ export function AuthProvider({ children }: PropsWithChildren) {
     [clearLocalSession, serverUrl, token],
   );
 
+  const updateProfile = useCallback(
+    async (displayName: string): Promise<MobileUser> => {
+      const updated = await request<MobileUser>('/api/v1/mobile/me', {
+        method: 'PATCH',
+        body: JSON.stringify({ display_name: displayName }),
+      });
+      setUser(updated);
+      return updated;
+    },
+    [request],
+  );
+
+  const changePassword = useCallback(
+    async (currentPassword: string, newPassword: string): Promise<void> => {
+      const result = await request<ChangePasswordResult>('/api/v1/mobile/me/password', {
+        method: 'POST',
+        body: JSON.stringify({
+          current_password: currentPassword,
+          new_password: newPassword,
+        }),
+      });
+      try {
+        await SecureStore.setItemAsync(TOKEN_KEY, result.access_token);
+      } catch {
+        throw new ApiError(
+          'The password changed, but this device could not save the new session. Sign in again.',
+        );
+      }
+      setToken(result.access_token);
+    },
+    [request],
+  );
+
   const value = useMemo(
     () => ({
       bootstrapping,
@@ -180,8 +248,20 @@ export function AuthProvider({ children }: PropsWithChildren) {
       signIn,
       signOut,
       request,
+      updateProfile,
+      changePassword,
     }),
-    [bootstrapping, user, serverUrl, startupError, signIn, signOut, request],
+    [
+      bootstrapping,
+      user,
+      serverUrl,
+      startupError,
+      signIn,
+      signOut,
+      request,
+      updateProfile,
+      changePassword,
+    ],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

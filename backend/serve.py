@@ -39,12 +39,23 @@ def server_options(environ: dict[str, str] | None = None) -> dict[str, object]:
     }
 
 
+def tunnel_enabled(options: dict[str, object], environ: dict[str, str] | None = None) -> bool:
+    """Use the HTTPS tunnel when the host has no school certificate."""
+    environment = environ if environ is not None else os.environ
+    if "ssl_certfile" in options:
+        return False
+    value = environment.get("MOBILE_TUNNEL", "auto").strip().lower()
+    return value not in {"0", "off", "false", "no"}
+
+
 def main() -> None:
     options = server_options()
     secure = "ssl_certfile" in options
     os.environ["MOBILE_TLS_ENABLED"] = "1" if secure else "0"
     if secure:
         os.environ["SESSION_COOKIE_SECURE"] = "1"
+    os.environ["MOBILE_TUNNEL_ENABLED"] = "1" if tunnel_enabled(options) else "0"
+    os.environ["MOBILE_TUNNEL_TARGET"] = f"http://127.0.0.1:{options['port']}"
     print_access_urls()
     uvicorn.run("backend.main:app", **options)
 

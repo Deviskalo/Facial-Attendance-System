@@ -148,6 +148,11 @@ def run_desktop(
     import uvicorn
 
     listener, port = _create_local_listener()
+    tunnel_setting = os.environ.get("MOBILE_TUNNEL", "auto").strip().lower()
+    os.environ["MOBILE_TUNNEL_ENABLED"] = (
+        "0" if tunnel_setting in {"0", "off", "false", "no"} else "1"
+    )
+    os.environ["MOBILE_TUNNEL_TARGET"] = f"http://127.0.0.1:{port}"
     server = uvicorn.Server(
         uvicorn.Config(
             "backend.main:app",

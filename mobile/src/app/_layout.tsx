@@ -1,9 +1,11 @@
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
-import { Text, View } from 'react-native';
+import { View } from 'react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AuthProvider, useAuth } from '../auth/AuthProvider';
 import { colors, Loading } from '../components/ui';
+import { SettingsProvider } from '../settings/SettingsProvider';
 
 function Navigation() {
   const { bootstrapping, user } = useAuth();
@@ -38,8 +40,12 @@ function Navigation() {
 
 export default function RootLayout() {
   return (
-    <AuthProvider>
-      <Navigation />
-    </AuthProvider>
+    <SafeAreaProvider>
+      <AuthProvider>
+        <SettingsProvider>
+          <Navigation />
+        </SettingsProvider>
+      </AuthProvider>
+    </SafeAreaProvider>
   );
 }

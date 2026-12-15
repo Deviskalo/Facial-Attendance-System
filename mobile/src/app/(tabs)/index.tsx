@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../../auth/AuthProvider';
 import { ApiError, DashboardData } from '../../lib/api';
 import { ActionButton, colors, Heading, Loading, Notice, Panel, Page } from '../../components/ui';
@@ -24,26 +25,41 @@ function Metric({
   );
 }
 
+function localDate(offsetDays: number): string {
+  const day = new Date();
+  day.setDate(day.getDate() + offsetDays);
+  const month = String(day.getMonth() + 1).padStart(2, '0');
+  const date = String(day.getDate()).padStart(2, '0');
+  return `${day.getFullYear()}-${month}-${date}`;
+}
+
 export default function DashboardScreen() {
   const { request, user, signOut, startupError } = useAuth();
+  const insets = useSafeAreaInsets();
   const [data, setData] = useState<DashboardData | null>(null);
   const [error, setError] = useState<string | null>(startupError);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [dayOffset, setDayOffset] = useState(0);
 
-  const load = useCallback(async (refresh = false) => {
+  const load = useCallback(async (refresh = false, offset = dayOffset) => {
     if (refresh) setRefreshing(true);
     else setLoading(true);
     setError(null);
+    const selected = localDate(offset);
     try {
-      setData(await request<DashboardData>('/api/v1/mobile/dashboard'));
+      setData(
+        await request<DashboardData>(
+          `/api/v1/mobile/dashboard?date=${selected}`,
+        ),
+      );
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : 'Could not load the dashboard.');
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [request]);
+  }, [request, dayOffset]);
 
   useEffect(() => {
     void load();
@@ -54,7 +70,7 @@ export default function DashboardScreen() {
   return (
     <ScrollView
       style={styles.scroll}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, { paddingTop: insets.top + 20 }]}
       refreshControl={
         <RefreshControl
           refreshing={refreshing}
@@ -71,12 +87,26 @@ export default function DashboardScreen() {
         <ActionButton title="Sign out" variant="secondary" onPress={() => void signOut()} />
       </View>
       <Heading
-        eyebrow="TODAY AT A GLANCE"
+        eyebrow={dayOffset === 0 ? 'TODAY AT A GLANCE' : 'DAY AT A GLANCE'}
         title="Attendance"
         subtitle={data ? new Date(`${data.date}T12:00:00`).toLocaleDateString(undefined, {
           weekday: 'long', month: 'long', day: 'numeric', year: 'numeric',
         }) : 'Your school overview'}
       />
+      <View style={styles.daySwitch}>
+        {[{ offset: 0, label: 'Today' }, { offset: -1, label: 'Yesterday' }].map((item) => (
+          <Pressable
+            key={item.label}
+            accessibilityRole="button"
+            onPress={() => setDayOffset(item.offset)}
+            style={[styles.dayChip, dayOffset === item.offset && styles.dayChipActive]}
+          >
+            <Text style={[styles.dayChipText, dayOffset === item.offset && styles.dayChipTextActive]}>
+              {item.label}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
       {error ? <Notice message={error} /> : null}
       {data ? (
         <>
@@ -120,7 +150,7 @@ export default function DashboardScreen() {
           <ActionButton title="Try again" onPress={() => void load()} />
         </Panel>
       )}
-      <Text style={styles.readOnly}>Mobile dashboard is read-only. Changes remain managed from the host application.</Text>
+      <Text style={styles.readOnly}>Pull down to refresh. Changes remain managed from the host application.</Text>
     </ScrollView>
   );
 }
@@ -132,6 +162,11 @@ const styles = StyleSheet.create({
   welcome: { flex: 1, gap: 4 },
   welcomeLabel: { color: colors.muted, fontSize: 9, fontWeight: '800', letterSpacing: 1 },
   welcomeName: { color: colors.text, fontSize: 15, fontWeight: '700' },
+  daySwitch: { flexDirection: 'row', gap: 8, marginBottom: 14 },
+  dayChip: { backgroundColor: colors.surface, borderColor: colors.border, borderRadius: 20, borderWidth: 1, paddingHorizontal: 16, paddingVertical: 9 },
+  dayChipActive: { backgroundColor: '#153b37', borderColor: colors.accent },
+  dayChipText: { color: colors.muted, fontSize: 13, fontWeight: '700' },
+  dayChipTextActive: { color: colors.accent },
   metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   metric: { flexBasis: '47%', flexGrow: 1, gap: 7, minHeight: 116 },
   metricLabel: { color: colors.muted, fontSize: 10, fontWeight: '800', letterSpacing: 1 },

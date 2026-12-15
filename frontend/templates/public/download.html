@@ -1,6 +1,6 @@
 {% extends "public/base.html" %}
-{% block title %}Desktop app{% endblock %}
-{% block description %}Desktop app availability, requirements, and instructions for the Face Attendance Kiosk.{% endblock %}
+{% block title %}Desktop app and mobile app{% endblock %}
+{% block description %}Desktop and Android app availability, requirements, and instructions for the Face Attendance Kiosk.{% endblock %}
 {% block content %}
 <section class="document-hero">
   <p class="eyebrow">WINDOWS DESKTOP APP</p>
@@ -9,14 +9,19 @@
 </section>
 <section class="availability-card">
   <span class="availability-indicator" aria-hidden="true"></span>
-  <div id="release-status" aria-live="polite">
-    <strong id="release-title">Checking for the latest signed Windows installer…</strong>
-    <p id="release-description">This page checks the latest published GitHub release for a Windows installer.</p>
+  <div id="mobile-app-status" aria-live="polite">
+    <strong id="mobile-app-title">Checking for the latest Android preview APK…</strong>
+    <p id="mobile-app-description">This page asks the attendance host for the newest phone app build link.</p>
     <div class="release-actions">
-      <a id="release-download" class="btn hidden" href="#" download>Download desktop app</a>
-      <a id="release-notes" class="btn secondary" href="https://github.com/Deviskalo/Facial-Attendance-System/releases" target="_blank" rel="noopener noreferrer">View GitHub releases</a>
+      <a id="mobile-app-download" class="btn hidden" href="#" download>Download Android APK</a>
+      <a id="mobile-app-builds" class="btn secondary" href="https://expo.dev/accounts/iskalo/projects/face-attendance/builds" target="_blank" rel="noopener noreferrer">View builds</a>
     </div>
   </div>
+</section>
+<section class="document-hero">
+  <p class="eyebrow">ANDROID APP</p>
+  <h1>Use Face Attendance on a phone.</h1>
+  <p class="hero-lede">The Android app has a kiosk tab that checks people in and out, plus the overview, people, attendance, profile and settings screens.</p>
 </section>
 <div class="download-grid">
   <article class="destination-card">
@@ -59,5 +64,6 @@ signtool verify /pa /v "path\to\FaceAttendanceKiosk.exe"</code></pre>
 </section>
 {% endblock %}
 {% block scripts %}
+<script src="/static/js/LatestMobileApp.js"></script>
 <script src="/static/js/LatestRelease.js"></script>
 {% endblock %}

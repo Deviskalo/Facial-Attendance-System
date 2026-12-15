@@ -1,10 +1,37 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../../auth/AuthProvider';
 import { ApiError, AttendanceRecord, Page } from '../../lib/api';
 import { ActionButton, colors, Heading, Loading, Notice, Panel } from '../../components/ui';
 
 const PAGE_SIZE = 50;
+const EVENT_FILTERS = [
+  { value: '', label: 'All events' },
+  { value: 'CHECK_IN', label: 'Check-in' },
+  { value: 'CHECK_OUT', label: 'Check-out' },
+] as const;
+const STATUS_FILTERS = [
+  { value: '', label: 'Any status' },
+  { value: 'ON_TIME', label: 'On time' },
+  { value: 'LATE', label: 'Late' },
+  { value: 'MANUAL', label: 'Manual' },
+] as const;
+const ROLE_FILTERS = [
+  { value: '', label: 'Everyone' },
+  { value: 'STUDENT', label: 'Students' },
+  { value: 'TEACHER', label: 'Teachers' },
+  { value: 'STAFF', label: 'Staff' },
+  { value: 'EMPLOYEE', label: 'Employees' },
+] as const;
 
 function formatTimestamp(value: string): string {
   const parsed = new Date(value.replace(' ', 'T'));
@@ -20,6 +47,7 @@ function formatTimestamp(value: string): string {
 
 export default function AttendanceScreen() {
   const { request } = useAuth();
+  const insets = useSafeAreaInsets();
   const [records, setRecords] = useState<AttendanceRecord[]>([]);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
@@ -27,15 +55,25 @@ export default function AttendanceScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [eventType, setEventType] = useState('');
+  const [status, setStatus] = useState('');
+  const [role, setRole] = useState('');
 
   const load = useCallback(async (nextOffset = 0, refresh = false) => {
     if (refresh) setRefreshing(true);
     else if (nextOffset === 0) setLoading(true);
     else setLoadingMore(true);
     setError(null);
+    const params = new URLSearchParams({
+      limit: String(PAGE_SIZE),
+      offset: String(nextOffset),
+    });
+    if (eventType) params.set('event_type', eventType);
+    if (status) params.set('status', status);
+    if (role) params.set('role', role);
     try {
       const page = await request<Page<AttendanceRecord>>(
-        `/api/v1/mobile/attendance?limit=${PAGE_SIZE}&offset=${nextOffset}`,
+        `/api/v1/mobile/attendance?${params.toString()}`,
       );
       setRecords((current) => nextOffset === 0 ? page.items : [...current, ...page.items]);
       setTotal(page.total);
@@ -47,7 +85,9 @@ export default function AttendanceScreen() {
       setRefreshing(false);
       setLoadingMore(false);
     }
-  }, [request]);
+  }, [request, eventType, status, role]);
+
+  const hasFilters = Boolean(eventType || status || role);
 
   useEffect(() => {
     void load();
@@ -56,16 +96,76 @@ export default function AttendanceScreen() {
   return (
     <ScrollView
       style={styles.scroll}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, { paddingTop: insets.top + 20 }]}
       refreshControl={
         <RefreshControl refreshing={refreshing} onRefresh={() => void load(0, true)} tintColor={colors.accent} />
       }
     >
       <Heading eyebrow="ATTENDANCE LOG" title="Recent activity" subtitle={`${total} records · newest first`} />
+      <Text style={styles.filterLabel}>EVENT</Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
+        {EVENT_FILTERS.map((item) => (
+          <Pressable
+            key={item.label}
+            onPress={() => setEventType(item.value)}
+            style={[styles.filter, eventType === item.value && styles.filterActive]}
+          >
+            <Text style={[styles.filterText, eventType === item.value && styles.filterTextActive]}>
+              {item.label}
+            </Text>
+          </Pressable>
+        ))}
+      </ScrollView>
+      <Text style={styles.filterLabel}>STATUS</Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
+        {STATUS_FILTERS.map((item) => (
+          <Pressable
+            key={item.label}
+            onPress={() => setStatus(item.value)}
+            style={[styles.filter, status === item.value && styles.filterActive]}
+          >
+            <Text style={[styles.filterText, status === item.value && styles.filterTextActive]}>
+              {item.label}
+            </Text>
+          </Pressable>
+        ))}
+      </ScrollView>
+      <Text style={styles.filterLabel}>ROLE</Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
+        {ROLE_FILTERS.map((item) => (
+          <Pressable
+            key={item.label}
+            onPress={() => setRole(item.value)}
+            style={[styles.filter, role === item.value && styles.filterActive]}
+          >
+            <Text style={[styles.filterText, role === item.value && styles.filterTextActive]}>
+              {item.label}
+            </Text>
+          </Pressable>
+        ))}
+      </ScrollView>
+      {hasFilters ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            setEventType('');
+            setStatus('');
+            setRole('');
+          }}
+        >
+          <Text style={styles.clearFilters}>Clear filters</Text>
+        </Pressable>
+      ) : null}
       {error ? <Notice message={error} /> : null}
       {loading && !records.length ? <Loading label="Loading attendance…" /> : null}
       {!loading && records.length === 0 ? (
-        <Panel><Text style={styles.empty}>No attendance records are available.</Text></Panel>
+        <Panel>
+          <Text style={styles.empty}>
+            {hasFilters
+              ? 'No attendance records match these filters.'
+              : 'No attendance records are available.'}
+          </Text>
+        </Panel>
       ) : null}
       {records.map((record) => {
         const checkIn = record.event_type === 'CHECK_IN';
@@ -106,6 +206,13 @@ export default function AttendanceScreen() {
 const styles = StyleSheet.create({
   scroll: { backgroundColor: colors.background, flex: 1 },
   content: { gap: 12, padding: 20, paddingBottom: 30 },
+  filterLabel: { color: colors.muted, fontSize: 10, fontWeight: '800', letterSpacing: 1, marginBottom: -6, marginTop: 2 },
+  filters: { gap: 8, paddingVertical: 2 },
+  filter: { backgroundColor: colors.surface, borderColor: colors.border, borderRadius: 20, borderWidth: 1, paddingHorizontal: 14, paddingVertical: 8 },
+  filterActive: { backgroundColor: '#153b37', borderColor: colors.accent },
+  filterText: { color: colors.muted, fontSize: 12, fontWeight: '700' },
+  filterTextActive: { color: colors.accent },
+  clearFilters: { color: colors.accent, fontSize: 12, fontWeight: '700', paddingVertical: 4 },
   record: { gap: 12 },
   recordTop: { alignItems: 'center', flexDirection: 'row', gap: 11 },
   eventMark: { alignItems: 'center', borderRadius: 9, height: 36, justifyContent: 'center', width: 40 },

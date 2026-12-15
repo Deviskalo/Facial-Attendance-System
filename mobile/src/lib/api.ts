@@ -50,6 +50,25 @@ export type Page<T> = {
   offset: number;
 };
 
+export type SchoolClass = {
+  id: number;
+  name: string;
+};
+
+export type MobileHealth = {
+  status: string;
+  api_version: string;
+  server_name: string;
+  recognition_ready: boolean;
+};
+
+export type ChangePasswordResult = {
+  ok: boolean;
+  access_token: string;
+  token_type: string;
+  expires_at: string;
+};
+
 export class ApiError extends Error {
   constructor(
     message: string,

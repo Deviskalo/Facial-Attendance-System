@@ -1,9 +1,17 @@
 import { CameraView, useCameraPermissions } from 'expo-camera';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../../auth/AuthProvider';
 import { ApiError } from '../../lib/api';
 import { ActionButton, colors, Loading, Notice } from '../../components/ui';
+import { PhotoQuality, useDeviceSettings } from '../../settings/SettingsProvider';
+
+const QUALITY: Record<PhotoQuality, number> = {
+  small: 0.35,
+  balanced: 0.5,
+  high: 0.8,
+};
 
 type CheckInResult = {
   result: 'CHECK_IN' | 'CHECK_OUT' | 'ALREADY_MARKED' | 'UNKNOWN' | 'NO_FACE' | 'MULTIPLE_FACES';
@@ -19,12 +27,30 @@ const GOOD: CheckInResult['result'][] = ['CHECK_IN', 'CHECK_OUT'];
 
 export default function KioskScreen() {
   const { request, serverUrl } = useAuth();
+  const { settings } = useDeviceSettings();
+  const insets = useSafeAreaInsets();
   const cameraRef = useRef<CameraView>(null);
   const [permission, requestPermission] = useCameraPermissions();
   const [cameraReady, setCameraReady] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<CheckInResult | null>(null);
+  const [clock, setClock] = useState(() => new Date());
+
+  useEffect(() => {
+    const timer = setInterval(() => setClock(new Date()), 30000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    setCameraReady(false);
+  }, [settings.cameraFacing]);
+
+  useEffect(() => {
+    if (!result || settings.autoDismissSeconds <= 0) return;
+    const timer = setTimeout(() => setResult(null), settings.autoDismissSeconds * 1000);
+    return () => clearTimeout(timer);
+  }, [result, settings.autoDismissSeconds]);
 
   const scan = async () => {
     if (!cameraRef.current || scanning) return;
@@ -37,7 +63,7 @@ export default function KioskScreen() {
       // Expo then rotates the JPEG to the device orientation before base64.
       const photo = await cameraRef.current.takePictureAsync({
         base64: true,
-        quality: 0.5,
+        quality: QUALITY[settings.photoQuality],
         skipProcessing: false,
         shutterSound: false,
       });
@@ -91,17 +117,19 @@ export default function KioskScreen() {
 
   return (
     <View style={styles.page}>
-      <View style={styles.header}>
-        <Text style={styles.eyebrow}>FACE ATTENDANCE KIOSK</Text>
+      <View style={[styles.header, { paddingTop: insets.top + 12 }]}>
+        <Text style={styles.eyebrow} numberOfLines={1}>FACE ATTENDANCE KIOSK</Text>
         <Text style={styles.headerHint} numberOfLines={1}>
+          {clock.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })} ·{' '}
           {serverUrl.replace(/^https:\/\//, '')}
         </Text>
       </View>
 
       <View style={styles.stage}>
         <CameraView
+          key={settings.cameraFacing}
           ref={cameraRef}
-          facing="front"
+          facing={settings.cameraFacing}
           onCameraReady={() => setCameraReady(true)}
           style={StyleSheet.absoluteFill}
         />
@@ -146,7 +174,7 @@ export default function KioskScreen() {
           </Text>
         </Pressable>
         <Text style={styles.footer}>
-          Look at the camera, then tap. This kiosk marks check-in and check-out only.
+          Look at the {settings.cameraFacing} camera, then tap. This kiosk marks check-in and check-out only.
         </Text>
       </View>
     </View>

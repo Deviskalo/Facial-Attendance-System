@@ -8,6 +8,7 @@ import {
   View,
   ViewStyle,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export const colors = {
   background: '#0b1115',
@@ -23,7 +24,10 @@ export const colors = {
 };
 
 export function Page({ children }: PropsWithChildren) {
-  return <View style={styles.page}>{children}</View>;
+  const insets = useSafeAreaInsets();
+  return (
+    <View style={[styles.page, { paddingTop: insets.top + 20 }]}>{children}</View>
+  );
 }
 
 export function Heading({
