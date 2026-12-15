@@ -149,6 +149,7 @@ def mobile_user_payload(user: dict[str, Any]) -> dict[str, Any]:
         "username": user["username"],
         "display_name": user["display_name"],
         "role": user["role"],
+        "linked_employee_id": user.get("linked_employee_id"),
     }
 
 

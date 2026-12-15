@@ -33,6 +33,13 @@
       <option value="operator">Operator — view and record attendance</option>
       <option value="reviewer">Reviewer — read-only access</option>
     </select>
+    <label for="mobile-linked-person">Linked person (optional)</label>
+    <select id="mobile-linked-person" name="linked_employee_id">
+      <option value="">None</option>
+      {% for person in sponsor_candidates %}
+      <option value="{{ person.id }}">{{ person.name }} · {{ person.role | title }}</option>
+      {% endfor %}
+    </select>
     <label for="mobile-password">Password</label>
     <input id="mobile-password" name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
     <label for="mobile-confirm-password">Confirm password</label>
@@ -50,7 +57,20 @@
       <div class="mobile-user-summary">
         <strong>{{ user.display_name }}</strong>
         <span>{{ user.username }} · {{ user.role | title }} · {{ "Active" if user.is_active else "Disabled" }}</span>
+        {% if user.linked_employee_id %}
+        <span>Linked person: {{ user.linked_employee_id }}</span>
+        {% endif %}
       </div>
+      <form method="post" action="/admin/mobile-users/{{ user.id }}/link" class="mobile-link-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <select name="linked_employee_id">
+          <option value="">None</option>
+          {% for person in sponsor_candidates %}
+          <option value="{{ person.id }}" {% if user.linked_employee_id == person.id %}selected{% endif %}>{{ person.name }} · {{ person.role | title }}</option>
+          {% endfor %}
+        </select>
+        <button class="btn secondary" type="submit">Save link</button>
+      </form>
       <form method="post" action="/admin/mobile-users/{{ user.id }}/status">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="active" value="{{ 0 if user.is_active else 1 }}">

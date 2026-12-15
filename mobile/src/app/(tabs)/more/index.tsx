@@ -65,6 +65,12 @@ export default function MoreScreen() {
           detail="Camera, photo quality, result timer and connection test."
           onPress={() => router.push('/more/settings')}
         />
+        <View style={styles.divider} />
+        <MenuRow
+          title="My classes"
+          detail="View the classes and students linked to your account."
+          onPress={() => router.push('/more/classes')}
+        />
       </Panel>
 
       <Panel style={styles.info}>

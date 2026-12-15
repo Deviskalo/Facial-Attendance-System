@@ -603,6 +603,20 @@ async def mobile_api_classes(request: Request) -> dict[str, Any]:
     return {"items": [{"id": item["id"], "name": item["name"]} for item in classes]}
 
 
+@app.get("/api/v1/mobile/me/classes")
+async def mobile_api_my_classes(request: Request) -> dict[str, Any]:
+    require_secure_mobile_transport(request)
+    user, _ = authenticate_bearer_token(request)
+    linked_employee_id = user.get("linked_employee_id")
+    if not linked_employee_id:
+        return {"items": [], "linked_employee_id": None}
+    classes = await asyncio.to_thread(db.get_teacher_classes, linked_employee_id)
+    return {
+        "items": [{"id": item["id"], "name": item["name"]} for item in classes],
+        "linked_employee_id": linked_employee_id,
+    }
+
+
 def _validate_mobile_date(value: Optional[str], field: str) -> Optional[str]:
     if value is None:
         return None
@@ -1506,6 +1520,7 @@ async def admin_mobile_users(request: Request, error: Optional[str] = None):
         {
             "active": "mobile-users",
             "mobile_users": db.list_mobile_users(),
+            "sponsor_candidates": db.list_class_sponsor_candidates(),
             "csrf_token": _mobile_admin_csrf_token(request),
             "error": error,
             "created": request.query_params.get("created") == "1",
@@ -1527,6 +1542,7 @@ async def admin_mobile_user_create(request: Request):
     role = str(form.get("role") or "").strip()
     password = str(form.get("password") or "")
     confirmation = str(form.get("confirm_password") or "")
+    linked_employee_id = str(form.get("linked_employee_id") or "").strip() or None
     error = None
     if not re.fullmatch(r"[A-Za-z0-9._-]{3,64}", username):
         error = "Username must be 3–64 letters, numbers, dots, underscores, or hyphens."
@@ -1538,13 +1554,18 @@ async def admin_mobile_user_create(request: Request):
         error = "Mobile account passwords must be 12–256 characters."
     elif password != confirmation:
         error = "Passwords do not match."
+    elif linked_employee_id and not db.get_employee(linked_employee_id):
+        error = "Choose a valid linked person."
 
     if error:
         return await admin_mobile_users(request, error)
 
     try:
         password_hash = await asyncio.to_thread(hash_password, password)
-        db.create_mobile_user(username, display_name, password_hash, role)
+        db.create_mobile_user(
+            username, display_name, password_hash, role,
+            linked_employee_id=linked_employee_id,
+        )
     except sqlite3.IntegrityError:
         return await admin_mobile_users(request, "That username is already in use.")
     return RedirectResponse("/admin/mobile-users?created=1", status_code=303)
@@ -1590,6 +1611,23 @@ async def admin_mobile_user_password(request: Request, user_id: int):
     password_hash = await asyncio.to_thread(hash_password, password)
     db.update_mobile_user(user_id, password_hash=password_hash)
     db.revoke_mobile_user_tokens(user_id, utc_timestamp())
+    return RedirectResponse("/admin/mobile-users", status_code=303)
+
+
+@app.post("/admin/mobile-users/{user_id}/link")
+async def admin_mobile_user_link(request: Request, user_id: int):
+    redirect = require_admin_redirect(request)
+    if redirect:
+        return redirect
+    form = await request.form()
+    _verify_mobile_admin_csrf(request, str(form.get("csrf_token") or ""))
+    user = db.get_mobile_user(user_id)
+    if not user:
+        raise HTTPException(404, "Mobile account not found.")
+    linked_employee_id = str(form.get("linked_employee_id") or "").strip() or None
+    if linked_employee_id and not db.get_employee(linked_employee_id):
+        return await admin_mobile_users(request, "Choose a valid linked person.")
+    db.update_mobile_user(user_id, linked_employee_id=linked_employee_id)
     return RedirectResponse("/admin/mobile-users", status_code=303)
 
 

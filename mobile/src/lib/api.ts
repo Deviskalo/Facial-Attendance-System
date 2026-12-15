@@ -3,6 +3,7 @@ export type MobileUser = {
   username: string;
   display_name: string;
   role: 'admin' | 'operator' | 'reviewer';
+  linked_employee_id: string | null;
 };
 
 export type DashboardData = {

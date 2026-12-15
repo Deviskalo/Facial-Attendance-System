@@ -197,6 +197,13 @@ def init_db() -> None:
         if "token_hash" not in kiosk_columns:
             conn.execute("ALTER TABLE kiosks ADD COLUMN token_hash TEXT")
 
+        # Migration: link a mobile account to a teacher, staff, or employee
+        mobile_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(mobile_users)").fetchall()
+        }
+        if "linked_employee_id" not in mobile_columns:
+            conn.execute("ALTER TABLE mobile_users ADD COLUMN linked_employee_id TEXT")
+
         # Ensure employees table has role and consent columns for student use
         emp_columns = {row["name"] for row in conn.execute("PRAGMA table_info(employees)").fetchall()}
         if "role" not in emp_columns:
@@ -278,14 +285,15 @@ def create_mobile_user(
     display_name: str,
     password_hash: str,
     role: str,
+    linked_employee_id: Optional[str] = None,
 ) -> dict[str, Any]:
     created = _now()
     with get_db() as conn:
         cursor = conn.execute(
             "INSERT INTO mobile_users "
-            "(username, display_name, password_hash, role, created_at) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (username, display_name, password_hash, role, created),
+            "(username, display_name, password_hash, role, created_at, linked_employee_id) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (username, display_name, password_hash, role, created, linked_employee_id),
         )
         user_id = cursor.lastrowid
     return {
@@ -295,13 +303,14 @@ def create_mobile_user(
         "role": role,
         "is_active": 1,
         "created_at": created,
+        "linked_employee_id": linked_employee_id,
     }
 
 
 def list_mobile_users() -> list[dict[str, Any]]:
     with get_db() as conn:
         rows = conn.execute(
-            "SELECT id, username, display_name, role, is_active, created_at "
+            "SELECT id, username, display_name, role, is_active, created_at, linked_employee_id "
             "FROM mobile_users ORDER BY username COLLATE NOCASE"
         ).fetchall()
     return [dict(row) for row in rows]
@@ -325,7 +334,7 @@ def get_mobile_user_by_username(username: str) -> Optional[dict[str, Any]]:
 
 
 def update_mobile_user(user_id: int, **fields: Any) -> None:
-    allowed = {"display_name", "password_hash", "role", "is_active"}
+    allowed = {"display_name", "password_hash", "role", "is_active", "linked_employee_id"}
     changes = {key: value for key, value in fields.items() if key in allowed}
     if not changes:
         return
@@ -353,7 +362,7 @@ def get_mobile_user_for_token(
 ) -> Optional[dict[str, Any]]:
     with get_db() as conn:
         row = conn.execute(
-            "SELECT u.id, u.username, u.display_name, u.role "
+            "SELECT u.id, u.username, u.display_name, u.role, u.linked_employee_id "
             "FROM mobile_access_tokens t "
             "JOIN mobile_users u ON u.id = t.user_id "
             "WHERE t.token_hash = ? AND t.revoked_at IS NULL "
