@@ -4,11 +4,13 @@ The face engine is stubbed, so these tests do not download or load InsightFace.
 """
 
 import base64
+import io
 import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
+from PIL import Image, ImageOps
 from starlette.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -146,3 +148,37 @@ def test_missing_token_and_bad_photo_are_rejected(kiosk, monkeypatch):
     assert kiosk["client"].post("/api/v1/mobile/kiosk/check-in", json=body).status_code == 401
     assert _post(kiosk, kiosk["operator"], "not-a-data-url").status_code == 400
     assert _post(kiosk, kiosk["operator"]).status_code == 400
+
+
+def _jpeg_with_orientation(orientation: int) -> bytes:
+    pixels = np.zeros((32, 64, 3), dtype=np.uint8)
+    pixels[:, :32] = (255, 0, 0)
+    pixels[:16, 32:] = (0, 255, 0)
+    pixels[16:, 32:] = (0, 0, 255)
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    buffer = io.BytesIO()
+    Image.fromarray(pixels).save(buffer, "JPEG", exif=exif.tobytes())
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("orientation", range(1, 9))
+def test_decode_image_turns_photo_upright(orientation):
+    raw = _jpeg_with_orientation(orientation)
+    expected = np.array(
+        ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).convert("RGB")
+    )[:, :, ::-1]
+
+    frame = face_engine.decode_image(raw)
+
+    assert frame is not None
+    assert frame.shape == expected.shape
+    assert np.abs(frame.astype(int) - expected.astype(int)).mean() < 12
+
+
+def test_decode_image_keeps_plain_photo_and_rejects_garbage():
+    plain = _jpeg_with_orientation(1)
+    frame = face_engine.decode_image(plain)
+    assert frame is not None
+    assert frame.shape == (32, 64, 3)
+    assert face_engine.decode_image(b"not-an-image") is None

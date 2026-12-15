@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import io
 import json
 import threading
 from typing import Any, Optional
 
 import cv2
 import numpy as np
+from PIL import Image
 
 from backend.config import (
     BLUR_MIN_VARIANCE,
@@ -63,10 +65,49 @@ def get_face_app():
         return _app
 
 
-def decode_image(data: bytes) -> Optional[np.ndarray]:
-    arr = np.frombuffer(data, dtype=np.uint8)
-    frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+def _exif_orientation(data: bytes) -> int:
+    """Read the EXIF orientation tag (1 to 8). Return 1 if it is missing."""
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            value = img.getexif().get(0x0112)
+        return int(value) if value in range(1, 9) else 1
+    except Exception:
+        return 1
+
+
+def _rotate_by_orientation(frame: np.ndarray, orientation: int) -> np.ndarray:
+    if orientation == 2:
+        return cv2.flip(frame, 1)
+    if orientation == 3:
+        return cv2.rotate(frame, cv2.ROTATE_180)
+    if orientation == 4:
+        return cv2.flip(frame, 0)
+    if orientation == 5:
+        return cv2.transpose(frame)
+    if orientation == 6:
+        return cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
+    if orientation == 7:
+        return cv2.flip(cv2.transpose(frame), -1)
+    if orientation == 8:
+        return cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
     return frame
+
+
+def decode_image(data: bytes) -> Optional[np.ndarray]:
+    """Decode bytes to a BGR frame and turn it upright by the EXIF tag.
+
+    The decoder is told to skip its own rotation, so the turn happens once
+    here and does not depend on the OpenCV version.
+    """
+    arr = np.frombuffer(data, dtype=np.uint8)
+    ignore_orientation = getattr(cv2, "IMREAD_IGNORE_ORIENTATION", 0)
+    frame = cv2.imdecode(arr, cv2.IMREAD_COLOR | ignore_orientation)
+    if frame is None:
+        return None
+    orientation = _exif_orientation(data)
+    if orientation == 1:
+        return frame
+    return _rotate_by_orientation(frame, orientation)
 
 
 def brightness_score(bgr: np.ndarray) -> float:
