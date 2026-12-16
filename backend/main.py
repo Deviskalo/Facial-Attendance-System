@@ -19,6 +19,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 import cv2
 from fastapi import (
@@ -289,9 +290,14 @@ hub = ActivityHub()
 _last_unknown_broadcast = 0.0
 
 
-def _render(request: Request, name: str, extra: Optional[dict[str, Any]] = None) -> HTMLResponse:
+def _render(
+    request: Request,
+    name: str,
+    extra: Optional[dict[str, Any]] = None,
+    status_code: int = 200,
+) -> HTMLResponse:
     ctx = extra or {}
-    return templates.TemplateResponse(request, name, ctx)
+    return templates.TemplateResponse(request, name, ctx, status_code=status_code)
 
 
 def _deny_api(request: Request) -> Optional[JSONResponse]:
@@ -340,6 +346,71 @@ def _public_settings() -> dict[str, str]:
     data = db.get_all_settings()
     data.pop(ADMIN_PASSWORD_KEY, None)
     return data
+
+
+def _clean_kiosk_settings_payload(data: Any) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise HTTPException(400, "Settings must be a JSON object.")
+    cleaned: dict[str, Any] = {}
+    if "camera_device" in data:
+        device = str(data.get("camera_device") or "").strip()
+        if len(device) > 200:
+            raise HTTPException(400, "Camera device must be 200 characters or fewer.")
+        cleaned["camera_device"] = device or None
+    if "camera_resolution" in data:
+        resolution = str(data.get("camera_resolution") or "640x480").strip()
+        if resolution not in {"640x480", "1280x720", "1920x1080"}:
+            raise HTTPException(400, "Choose 640x480, 1280x720, or 1920x1080.")
+        cleaned["camera_resolution"] = resolution
+    if "camera_fps" in data:
+        try:
+            fps = int(data.get("camera_fps"))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(400, "Frames per second must be a whole number.") from exc
+        if not 1 <= fps <= 60:
+            raise HTTPException(400, "Frames per second must be between 1 and 60.")
+        cleaned["camera_fps"] = fps
+    if "audio_enabled" in data:
+        try:
+            audio = int(data.get("audio_enabled"))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(400, "Audio must be on or off.") from exc
+        if audio not in (0, 1):
+            raise HTTPException(400, "Audio must be on or off.")
+        cleaned["audio_enabled"] = audio
+    if "welcome_message" in data:
+        message = str(data.get("welcome_message") or "").strip()
+        if len(message) > 200:
+            raise HTTPException(400, "Welcome message must be 200 characters or fewer.")
+        cleaned["welcome_message"] = message
+    return cleaned
+
+
+def _kiosk_camera_settings(kiosk_id: Optional[int] = None) -> dict[str, Any]:
+    settings = db.get_all_settings()
+    merged: dict[str, Any] = {
+        "camera_enabled": settings.get("camera_enabled", "true"),
+        "camera_source": settings.get("camera_source", "device"),
+        "camera_device_id": settings.get("camera_device_id", ""),
+        "camera_url": settings.get("camera_url", ""),
+        "camera_resolution": "1280x720",
+        "camera_fps": None,
+        "audio_enabled": None,
+        "welcome_message": "",
+    }
+    if kiosk_id is not None:
+        kiosk_settings = get_kiosk_settings(kiosk_id) or {}
+        if kiosk_settings.get("camera_device"):
+            merged["camera_device_id"] = kiosk_settings["camera_device"]
+        if kiosk_settings.get("camera_resolution"):
+            merged["camera_resolution"] = kiosk_settings["camera_resolution"]
+        if kiosk_settings.get("camera_fps") is not None:
+            merged["camera_fps"] = kiosk_settings["camera_fps"]
+        if kiosk_settings.get("audio_enabled") is not None:
+            merged["audio_enabled"] = kiosk_settings["audio_enabled"]
+        if kiosk_settings.get("welcome_message"):
+            merged["welcome_message"] = kiosk_settings["welcome_message"]
+    return merged
 
 
 async def _require_ws_admin(ws: WebSocket) -> bool:
@@ -1116,8 +1187,24 @@ async def api_update_kiosk_settings(
     if not get_kiosk(kiosk_id):
         raise HTTPException(404, "Kiosk not found.")
     payload = await request.json()
-    upsert_kiosk_settings(kiosk_id, **payload)
+    cleaned = _clean_kiosk_settings_payload(payload)
+    upsert_kiosk_settings(kiosk_id, **cleaned)
     return get_kiosk_settings(kiosk_id) or {}
+
+
+@app.get("/api/kiosks/{kiosk_id}/runtime-settings")
+async def api_kiosk_runtime_settings(
+    request: Request, kiosk_id: int
+) -> dict[str, Any]:
+    """Return camera settings for one kiosk. Needs admin session or kiosk token."""
+    if not get_kiosk(kiosk_id):
+        raise HTTPException(404, "Kiosk not found.")
+    token = _bearer_token(request)
+    if not is_admin(request) and not (
+        token and _kiosk_token_matches(kiosk_id, token)
+    ):
+        raise HTTPException(401, "Kiosk authentication required.")
+    return _kiosk_camera_settings(kiosk_id)
 
 
 @app.post("/api/kiosks")
@@ -1182,14 +1269,9 @@ async def api_kiosk_revoke_token(
 
 
 @app.get("/kiosk", response_class=HTMLResponse)
-async def kiosk(request: Request) -> HTMLResponse:
-    settings = db.get_all_settings()
-    camera_settings = {
-        "camera_enabled": settings.get("camera_enabled", "true"),
-        "camera_source": settings.get("camera_source", "device"),
-        "camera_device_id": settings.get("camera_device_id", ""),
-        "camera_url": settings.get("camera_url", ""),
-    }
+async def kiosk(request: Request, kiosk: Optional[int] = None) -> HTMLResponse:
+    kiosk_id = kiosk if kiosk and get_kiosk(kiosk) else None
+    camera_settings = _kiosk_camera_settings(kiosk_id)
     return _render(request, "kiosk.html", {"camera_settings": camera_settings})
 
 
@@ -1655,6 +1737,59 @@ async def admin_kiosks(request: Request):
     return _render(request, "admin/kiosks.html", {"kiosks": enriched, "active": "kiosks"})
 
 
+@app.get("/admin/kiosks/{kiosk_id}/settings", response_class=HTMLResponse)
+async def admin_kiosk_settings(request: Request, kiosk_id: int):
+    redirect = require_admin_redirect(request)
+    if redirect:
+        return redirect
+    kiosk = get_kiosk(kiosk_id)
+    if not kiosk:
+        raise HTTPException(404, "Kiosk not found.")
+    settings = get_kiosk_settings(kiosk_id) or {}
+    return _render(
+        request,
+        "admin/kiosk_settings.html",
+        {
+            "kiosk": kiosk,
+            "settings": settings,
+            "active": "kiosks",
+            "saved": request.query_params.get("saved") == "1",
+            "error": None,
+        },
+    )
+
+
+@app.post("/admin/kiosks/{kiosk_id}/settings")
+async def admin_kiosk_settings_post(request: Request, kiosk_id: int):
+    redirect = require_admin_redirect(request)
+    if redirect:
+        return redirect
+    kiosk = get_kiosk(kiosk_id)
+    if not kiosk:
+        raise HTTPException(404, "Kiosk not found.")
+    form = await request.form()
+    form_data = {key: form.get(key) for key in form.keys()}
+    try:
+        cleaned = _clean_kiosk_settings_payload(form_data)
+    except HTTPException as exc:
+        return _render(
+            request,
+            "admin/kiosk_settings.html",
+            {
+                "kiosk": kiosk,
+                "settings": {**(get_kiosk_settings(kiosk_id) or {}), **form_data},
+                "active": "kiosks",
+                "saved": False,
+                "error": str(exc.detail),
+            },
+            status_code=exc.status_code,
+        )
+    upsert_kiosk_settings(kiosk_id, **cleaned)
+    return RedirectResponse(
+        f"/admin/kiosks/{kiosk_id}/settings?saved=1", status_code=303
+    )
+
+
 @app.get("/admin/classes", response_class=HTMLResponse)
 async def admin_classes(request: Request):
     redirect = require_admin_redirect(request)
@@ -2117,7 +2252,17 @@ async def api_save_settings(request: Request):
         url = updates["camera_url"].strip()
         if len(url) > 500:
             raise HTTPException(400, "Camera URL must be 500 characters or fewer.")
+        if url:
+            parsed = urlparse(url)
+            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                raise HTTPException(400, "Camera URL must start with http:// or https://.")
         updates["camera_url"] = url
+    effective_source = updates.get(
+        "camera_source", db.get_setting("camera_source") or "device"
+    )
+    effective_url = updates.get("camera_url", db.get_setting("camera_url") or "")
+    if effective_source == "url" and not effective_url:
+        raise HTTPException(400, "Enter the network camera URL for the external camera.")
     db.set_settings(updates)
     return _public_settings()
 

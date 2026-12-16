@@ -45,6 +45,7 @@ input[type="checkbox"] { width: auto; }
 }
 .kiosk-heading { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
 .kiosk-brand { font-weight: 800; letter-spacing: 0.08em; font-size: 18px; }
+.kiosk-welcome { font-weight: 600; font-size: 15px; color: var(--muted); }
 .kiosk-clock { font-variant-numeric: tabular-nums; color: var(--muted); font-weight: 600; }
 .kiosk-status { display: flex; gap: 10px; flex-wrap: wrap; }
 .status-item {

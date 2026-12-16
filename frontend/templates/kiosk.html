@@ -11,6 +11,7 @@
     <header class="kiosk-top">
       <div class="kiosk-heading">
         <div class="kiosk-brand">FACE ATTENDANCE</div>
+        <div id="kiosk-welcome" class="kiosk-welcome" hidden></div>
         <div class="kiosk-status" role="status" aria-live="polite">
           <span class="status-item warning" id="kiosk-camera-status">
             <i class="status-dot"></i> Camera starting
@@ -56,7 +57,7 @@
         } catch (err) {
           // Private windows can block storage; the kiosk then needs the link again.
         }
-        history.replaceState(null, "", "/kiosk");
+        history.replaceState(null, "", "/kiosk?kiosk=" + encodeURIComponent(urlKiosk));
       }
 
       let kioskId = null;
@@ -73,7 +74,7 @@
       window.kioskToken = kioskToken || null;
     })();
   </script>
-  <script>window.kioskCameraSettings = {{ camera_settings|tojson }};</script>
-  <script src="/static/js/KioskStream.js?v=kiosk-pairing"></script>
+  <script>window.kioskCameraSettings = {{ (camera_settings if camera_settings is defined else {})|tojson }};</script>
+  <script src="/static/js/KioskStream.js?v=kiosk-camera-settings"></script>
 </body>
 </html>

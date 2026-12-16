@@ -54,9 +54,7 @@
             {% if kiosk.paired %}
             <button class="btn secondary" type="button" data-unpair="{{ kiosk.id }}">Unpair</button>
             {% endif %}
-            {% if kiosk.status == 'online' %}
-            <a class="btn secondary" href="/api/kiosks/{{ kiosk.id }}/settings">Settings</a>
-            {% endif %}
+            <a class="btn secondary" href="/admin/kiosks/{{ kiosk.id }}/settings">Settings</a>
           </div>
         </td>
       </tr>

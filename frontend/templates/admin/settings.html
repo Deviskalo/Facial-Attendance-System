@@ -36,10 +36,13 @@
       <option value="{{ settings.camera_device_id }}" selected>{{ settings.camera_device_id }}</option>
       {% endif %}
     </select>
-    <button class="btn secondary" type="button" id="refresh-cameras">Refresh camera list</button>
+    <div class="row">
+      <button class="btn secondary" type="button" id="refresh-cameras">Refresh camera list</button>
+      <button class="btn secondary" type="button" id="test-camera">Test camera</button>
+    </div>
     <label for="camera_url">Camera URL</label>
     <input id="camera_url" name="camera_url" type="url" maxlength="500" value="{{ settings.camera_url }}" placeholder="http://camera/stream.mjpg">
-    <p class="muted">Use a USB or Bluetooth camera by choosing it from the list. Use a network camera by entering its stream URL.</p>
+    <p class="muted">Use a USB or Bluetooth camera by choosing it from the list. Use a network camera by entering its http:// or https:// stream URL and choosing Network camera URL.</p>
     <h3>Local automatic backups</h3>
     <label for="automatic_backups_enabled">Automatic backups</label>
     <select id="automatic_backups_enabled" name="automatic_backups_enabled">
@@ -54,7 +57,7 @@
     <input id="backup_directory" name="backup_directory" type="text" maxlength="500" value="{{ settings.backup_directory }}" required>
     <p class="muted">Backups stay on this computer and include a consistent SQLite snapshot, face images, and embedding files. When enabled, a backup is created at server startup if none exists; later backups follow the selected interval.</p>
     <button class="btn" type="submit">Save settings</button>
-    <p id="settings-status"></p>
+    <p id="settings-status" role="status" aria-live="polite"></p>
   </form>
   <div class="panel">
     <h3>Live calibration preview</h3>

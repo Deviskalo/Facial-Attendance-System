@@ -6,9 +6,11 @@
   const clockEl = document.getElementById("kiosk-clock");
   const cameraStatusEl = document.getElementById("kiosk-camera-status");
   const serviceStatusEl = document.getElementById("kiosk-service-status");
+  const welcomeEl = document.getElementById("kiosk-welcome");
   const ctx = canvas.getContext("2d");
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const kioskToken = window.kioskToken || null;
+  let cameraSettings = window.kioskCameraSettings || {};
   let socket;
   let cameraStream;
   let lastToast = 0;
@@ -16,11 +18,25 @@
   let authorized = false;
   let lastOverlay = { faces: [], frame_size: [1280, 720] };
   let reconnectTimer = null;
+  let captureBlocked = false;
 
   function setStatus(element, state, message) {
     element.className = "status-item " + state;
     element.replaceChildren(document.createElement("i"), document.createTextNode(message));
     element.firstChild.className = "status-dot";
+  }
+
+  function audioEnabled() {
+    const value = cameraSettings.audio_enabled;
+    if (value === undefined || value === null || value === "") return true;
+    return value === 1 || value === "1" || value === true;
+  }
+
+  function applyWelcomeMessage() {
+    if (!welcomeEl) return;
+    const message = String(cameraSettings.welcome_message || "").trim();
+    welcomeEl.textContent = message;
+    welcomeEl.hidden = !message;
   }
 
   function tickClock() {
@@ -36,7 +52,7 @@
     lastToast = now;
     toastEl.textContent = toast.message;
     toastEl.className = "toast show " + (toast.type || "info");
-    if (window.speechSynthesis) {
+    if (audioEnabled() && window.speechSynthesis) {
       const utter = new SpeechSynthesisUtterance(toast.message);
       utter.rate = 1;
       window.speechSynthesis.cancel();
@@ -139,32 +155,81 @@
     overlaysEl.replaceChildren(...boxes);
   }
 
-  const cameraSettings = window.kioskCameraSettings || {};
+  function resolutionSize() {
+    const match = String(cameraSettings.camera_resolution || "1280x720").match(/^(\d+)x(\d+)$/);
+    if (!match) return { width: 1280, height: 720 };
+    return { width: Number(match[1]), height: Number(match[2]) };
+  }
 
-  async function startCamera() {
-    if (cameraSettings.camera_enabled === "false") {
-      setStatus(cameraStatusEl, "warning", "Camera disabled in settings");
-      return;
+  function captureDelayMs() {
+    const fps = Number(cameraSettings.camera_fps);
+    if (!fps) return 280;
+    return Math.max(16, Math.round(1000 / Math.min(60, Math.max(1, fps))));
+  }
+
+  function waitForVideo(timeoutMs) {
+    return new Promise((resolve, reject) => {
+      if (video.readyState >= 2 && video.videoWidth) {
+        resolve();
+        return;
+      }
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new Error("Camera took too long to start."));
+      }, timeoutMs);
+      function onReady() {
+        cleanup();
+        resolve();
+      }
+      function onError() {
+        cleanup();
+        reject(new Error("Could not load the camera stream."));
+      }
+      function cleanup() {
+        clearTimeout(timer);
+        video.removeEventListener("loadeddata", onReady);
+        video.removeEventListener("error", onError);
+      }
+      video.addEventListener("loadeddata", onReady);
+      video.addEventListener("error", onError);
+    });
+  }
+
+  async function startNetworkCamera() {
+    const url = String(cameraSettings.camera_url || "").trim();
+    if (!url) throw new Error("No network camera URL is set.");
+    video.crossOrigin = "anonymous";
+    video.src = url;
+    try {
+      await video.play().catch(() => {});
+      await waitForVideo(10000);
+      setStatus(cameraStatusEl, "ready", "Network camera ready");
+    } catch (err) {
+      video.removeAttribute("crossorigin");
+      video.src = url;
+      await video.play().catch(() => {});
+      await waitForVideo(10000);
+      captureBlocked = true;
+      setStatus(cameraStatusEl, "warning", "Network camera ready · frame capture needs CORS");
     }
+    video.addEventListener("error", () => {
+      setStatus(cameraStatusEl, "error", "Network camera disconnected");
+    });
+  }
+
+  async function startDeviceCamera() {
     if (!window.isSecureContext) {
       throw new Error(
         "This page is using HTTP on a network address. Use the desktop app, open it on this computer via localhost, or serve it over HTTPS for other devices."
       );
     }
-    setStatus(cameraStatusEl, "warning", "Starting camera");
-    if (cameraSettings.camera_source === "url" && cameraSettings.camera_url) {
-      video.crossOrigin = "anonymous";
-      video.src = cameraSettings.camera_url;
-      await video.play();
-      setStatus(cameraStatusEl, "ready", "Network camera ready");
-      return;
-    }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       throw new Error("Camera access is unavailable in this browser.");
     }
+    const size = resolutionSize();
     const videoConstraints = {
-      width: { ideal: 1280 },
-      height: { ideal: 720 },
+      width: { ideal: size.width },
+      height: { ideal: size.height },
     };
     if (cameraSettings.camera_device_id) {
       videoConstraints.deviceId = { exact: cameraSettings.camera_device_id };
@@ -183,31 +248,89 @@
         setStatus(cameraStatusEl, "error", "Camera disconnected");
       });
     });
+  }
+
+  function startFrameLoop() {
     const scratch = document.createElement("canvas");
-    setInterval(() => {
-      if (!socket || socket.readyState !== 1 || sendBusy || !authorized) return;
-      if (!video.videoWidth) return;
-      scratch.width = 640;
-      scratch.height = Math.round((video.videoHeight / video.videoWidth) * 640) || 360;
-      scratch.getContext("2d").drawImage(video, 0, 0, scratch.width, scratch.height);
-      scratch.toBlob(
-        (blob) => {
-          if (!blob || socket.readyState !== 1) return;
-          sendBusy = true;
-          blob.arrayBuffer().then((buf) => {
-            socket.send(buf);
-            sendBusy = false;
-          }).catch(() => { sendBusy = false; });
-        },
-        "image/jpeg",
-        0.7
-      );
-    }, 280);
+    function sendFrame() {
+      if (socket && socket.readyState === 1 && authorized && !sendBusy && video.videoWidth) {
+        if (captureBlocked) {
+          setStatus(cameraStatusEl, "warning", "Network camera blocks frame capture (enable CORS)");
+        } else {
+          const size = resolutionSize();
+          scratch.width = Math.min(640, size.width);
+          scratch.height = Math.round((video.videoHeight / video.videoWidth) * scratch.width) || 360;
+          try {
+            scratch.getContext("2d").drawImage(video, 0, 0, scratch.width, scratch.height);
+            scratch.toBlob(
+              (blob) => {
+                if (!blob || !socket || socket.readyState !== 1) return;
+                sendBusy = true;
+                blob.arrayBuffer().then((buf) => {
+                  socket.send(buf);
+                  sendBusy = false;
+                }).catch(() => { sendBusy = false; });
+              },
+              "image/jpeg",
+              0.7
+            );
+          } catch (err) {
+            captureBlocked = true;
+            setStatus(cameraStatusEl, "warning", "Network camera blocks frame capture (enable CORS)");
+          }
+        }
+      }
+      setTimeout(sendFrame, captureDelayMs());
+    }
+    sendFrame();
+  }
+
+  function startDrawLoop() {
     const loop = () => {
-      if (video.videoWidth) draw();
+      if (video.videoWidth) {
+        try {
+          draw();
+        } catch (err) {
+          // A cross-origin frame can block canvas drawing; keep the overlay loop alive.
+        }
+      }
       requestAnimationFrame(loop);
     };
     requestAnimationFrame(loop);
+  }
+
+  async function startCamera() {
+    applyWelcomeMessage();
+    if (cameraSettings.camera_enabled === "false") {
+      setStatus(cameraStatusEl, "warning", "Camera disabled in settings");
+      return;
+    }
+    setStatus(cameraStatusEl, "warning", "Starting camera");
+    if (cameraSettings.camera_source === "url" && cameraSettings.camera_url) {
+      await startNetworkCamera();
+    } else {
+      await startDeviceCamera();
+    }
+    startFrameLoop();
+    startDrawLoop();
+  }
+
+  async function loadRuntimeSettings() {
+    const kioskId = window.kioskId || null;
+    if (!kioskId) return;
+    try {
+      const headers = {};
+      if (kioskToken) headers.Authorization = "Bearer " + kioskToken;
+      const res = await fetch("/api/kiosks/" + kioskId + "/runtime-settings", {
+        credentials: "same-origin",
+        headers,
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      cameraSettings = Object.assign({}, cameraSettings, data);
+    } catch (err) {
+      // Keep the settings rendered into the page.
+    }
   }
 
   const kioskId = window.kioskId || null;
@@ -219,9 +342,12 @@
     },
   };
 
-  startCamera().catch((err) => {
-    setStatus(cameraStatusEl, "error", "Camera unavailable");
-    toastEl.textContent = "Camera unavailable: " + err.message;
-    toastEl.className = "toast show late";
-  });
+  loadRuntimeSettings()
+    .catch(() => {})
+    .then(() => startCamera())
+    .catch((err) => {
+      setStatus(cameraStatusEl, "error", "Camera unavailable");
+      toastEl.textContent = "Camera unavailable: " + err.message;
+      toastEl.className = "toast show late";
+    });
 })();

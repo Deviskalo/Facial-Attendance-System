@@ -1,0 +1,43 @@
+{% extends "admin/base.html" %}
+{% block title %}Kiosk settings{% endblock %}
+{% block content %}
+<div class="topbar">
+  <h1>Kiosk settings</h1>
+  <p class="muted">{{ kiosk.name }} · {{ kiosk.location }}</p>
+  <div class="row">
+    <a class="btn secondary" href="/admin/kiosks">Back to kiosks</a>
+    <a class="btn secondary" href="/admin/settings">Camera and system settings</a>
+  </div>
+</div>
+<div class="panel">
+  {% if saved %}
+  <p class="muted" role="status">Kiosk settings saved.</p>
+  {% endif %}
+  {% if error %}
+  <p class="muted" role="alert">{{ error }}</p>
+  {% endif %}
+  <form id="kiosk-settings-form" action="/admin/kiosks/{{ kiosk.id }}/settings" method="post">
+    <label for="camera_device">Camera device</label>
+    <input id="camera_device" name="camera_device" type="text" maxlength="200" value="{{ settings.camera_device or '' }}" placeholder="Device id or leave blank for default">
+    <p class="muted">Leave blank to use the system camera choice. To use a network camera URL, open Camera and system settings.</p>
+    <label for="camera_resolution">Camera resolution</label>
+    <select id="camera_resolution" name="camera_resolution">
+      {% set res = settings.camera_resolution or '1280x720' %}
+      <option value="640x480" {{ 'selected' if res == '640x480' else '' }}>640x480</option>
+      <option value="1280x720" {{ 'selected' if res == '1280x720' else '' }}>1280x720</option>
+      <option value="1920x1080" {{ 'selected' if res == '1920x1080' else '' }}>1920x1080</option>
+    </select>
+    <label for="camera_fps">Camera frames per second</label>
+    <input id="camera_fps" name="camera_fps" type="number" min="1" max="60" value="{{ settings.camera_fps or 30 }}" required>
+    <label for="audio_enabled">Audio</label>
+    <select id="audio_enabled" name="audio_enabled">
+      {% set audio = settings.audio_enabled %}
+      <option value="0" {{ 'selected' if audio == 0 or audio == '0' or audio is none else '' }}>Disabled</option>
+      <option value="1" {{ 'selected' if audio == 1 or audio == '1' else '' }}>Enabled</option>
+    </select>
+    <label for="welcome_message">Welcome message</label>
+    <input id="welcome_message" name="welcome_message" type="text" maxlength="200" value="{{ settings.welcome_message or '' }}">
+    <button class="btn" type="submit">Save settings</button>
+  </form>
+</div>
+{% endblock %}
