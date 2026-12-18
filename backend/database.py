@@ -771,9 +771,11 @@ def query_logs(
     kiosk_id: Optional[int] = None,
 ) -> list[dict[str, Any]]:
     sql = (
-        "SELECT l.*, e.name, e.department "
+        "SELECT l.*, e.name, e.department, "
+        "k.name AS kiosk_name, k.location AS kiosk_location "
         "FROM attendance_logs l "
         "JOIN employees e ON e.id = l.employee_id "
+        "LEFT JOIN kiosks k ON k.id = l.kiosk_id "
         "WHERE 1=1"
     )
     params: list[Any] = []
@@ -795,6 +797,50 @@ def query_logs(
     sql += " ORDER BY l.timestamp DESC, l.id DESC"
     with get_db() as conn:
         return [dict(row) for row in conn.execute(sql, params).fetchall()]
+
+
+def query_kiosk_attendance_summary(
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    department: Optional[str] = None,
+    status: Optional[str] = None,
+    kiosk_id: Optional[int] = None,
+) -> list[dict[str, Any]]:
+    """Count attendance records per kiosk using the same filters as query_logs."""
+    sql = (
+        "SELECT l.kiosk_id AS kiosk_id, k.name AS kiosk_name, "
+        "k.location AS kiosk_location, COUNT(*) AS records, "
+        "SUM(CASE WHEN l.event_type = 'CHECK_IN' THEN 1 ELSE 0 END) AS check_ins, "
+        "SUM(CASE WHEN l.event_type = 'CHECK_OUT' THEN 1 ELSE 0 END) AS check_outs, "
+        "COUNT(DISTINCT l.employee_id) AS people "
+        "FROM attendance_logs l "
+        "JOIN employees e ON e.id = l.employee_id "
+        "LEFT JOIN kiosks k ON k.id = l.kiosk_id "
+        "WHERE 1=1"
+    )
+    params: list[Any] = []
+    if start_date:
+        sql += " AND l.timestamp >= ?"
+        params.append(f"{start_date} 00:00:00")
+    if end_date:
+        sql += " AND l.timestamp <= ?"
+        params.append(f"{end_date} 23:59:59")
+    if department:
+        sql += " AND e.department = ?"
+        params.append(department)
+    if status:
+        sql += " AND l.status = ?"
+        params.append(status)
+    if kiosk_id is not None:
+        sql += " AND l.kiosk_id = ?"
+        params.append(kiosk_id)
+    sql += (
+        " GROUP BY l.kiosk_id, k.name, k.location "
+        " ORDER BY (l.kiosk_id IS NULL), k.name"
+    )
+    with get_db() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [dict(row) for row in rows]
 
 
 def departments() -> list[str]:

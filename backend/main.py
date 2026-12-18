@@ -1601,7 +1601,11 @@ async def admin_logs(request: Request):
     return _render(
         request,
         "admin/logs.html",
-        {"active": "logs", "departments": db.departments()},
+        {
+            "active": "logs",
+            "departments": db.departments(),
+            "kiosks": db.list_kiosks(),
+        },
     )
 
 
@@ -2129,6 +2133,26 @@ async def api_export_log_audit(request: Request, fmt: str = "csv"):
     )
 
 
+@app.get("/api/logs/kiosk-summary")
+async def api_logs_kiosk_summary(
+    request: Request,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    department: Optional[str] = None,
+    status_filter: Optional[str] = None,
+    kiosk_id: Optional[int] = None,
+):
+    if denied := _deny_api(request):
+        return denied
+    return db.query_kiosk_attendance_summary(
+        start_date,
+        end_date,
+        department or None,
+        status_filter or None,
+        kiosk_id,
+    )
+
+
 @app.patch("/api/logs/{log_id}")
 async def api_edit_log(request: Request, log_id: int):
     if denied := _deny_api(request):
@@ -2159,11 +2183,29 @@ async def api_export_logs(
     end_date: Optional[str] = None,
     department: Optional[str] = None,
     status_filter: Optional[str] = None,
+    kiosk_id: Optional[int] = None,
 ):
     if denied := _deny_api(request):
         return denied
-    rows = db.query_logs(start_date, end_date, department or None, status_filter or None)
-    headers = ["id", "employee_id", "name", "department", "timestamp", "event_type", "status", "confidence_score"]
+    rows = db.query_logs(
+        start_date,
+        end_date,
+        department or None,
+        status_filter or None,
+        kiosk_id,
+    )
+    headers = [
+        "id",
+        "employee_id",
+        "name",
+        "department",
+        "timestamp",
+        "event_type",
+        "status",
+        "confidence_score",
+        "kiosk_name",
+        "kiosk_location",
+    ]
     if fmt == "xlsx":
         wb = Workbook()
         ws = wb.active

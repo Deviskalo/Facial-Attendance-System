@@ -24,8 +24,24 @@
       <option value="LATE">Late</option>
       <option value="MANUAL">Manual</option>
     </select>
+    <select id="kiosk_filter">
+      <option value="">All kiosks</option>
+      {% for kiosk in kiosks %}
+      <option value="{{ kiosk.id }}">{{ kiosk.name }}{% if kiosk.location %} · {{ kiosk.location }}{% endif %}</option>
+      {% endfor %}
+    </select>
     <button class="btn" type="button" onclick="loadLogs()">Filter</button>
   </div>
+  <h3>Summary by kiosk</h3>
+  <p class="muted">Counts follow the filters above.</p>
+  <table style="margin-bottom:16px">
+    <thead>
+      <tr>
+        <th>Kiosk</th><th>Location</th><th>Records</th><th>Check-ins</th><th>Check-outs</th><th>People</th>
+      </tr>
+    </thead>
+    <tbody id="kiosk-summary-body"></tbody>
+  </table>
   <div class="row" style="margin-bottom:12px">
     <input id="manual_emp" placeholder="Employee ID">
     <select id="manual_action">
@@ -38,7 +54,7 @@
   <table>
     <thead>
       <tr>
-        <th>Time</th><th>ID</th><th>Name</th><th>Dept</th><th>Event</th><th>Status</th><th>Conf.</th><th></th>
+        <th>Time</th><th>ID</th><th>Name</th><th>Dept</th><th>Kiosk</th><th>Event</th><th>Status</th><th>Conf.</th><th></th>
       </tr>
     </thead>
     <tbody id="logs-body"></tbody>

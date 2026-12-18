@@ -1,15 +1,31 @@
-async function loadLogs() {
+function logFilterParams() {
   const params = new URLSearchParams();
   const start = document.getElementById("start_date")?.value;
   const end = document.getElementById("end_date")?.value;
   const department = document.getElementById("department")?.value;
   const status = document.getElementById("status_filter")?.value;
+  const kiosk = document.getElementById("kiosk_filter")?.value;
   if (start) params.set("start_date", start);
   if (end) params.set("end_date", end);
   if (department) params.set("department", department);
   if (status) params.set("status_filter", status);
-  const res = await fetch("/api/logs?" + params.toString());
+  if (kiosk) params.set("kiosk_id", kiosk);
+  return params;
+}
+
+function kioskLabel(row) {
+  if (!row.kiosk_name) return "No kiosk";
+  return row.kiosk_location ? `${row.kiosk_name} · ${row.kiosk_location}` : row.kiosk_name;
+}
+
+async function loadLogs() {
+  const params = logFilterParams();
+  const [res, summaryRes] = await Promise.all([
+    fetch("/api/logs?" + params.toString()),
+    fetch("/api/logs/kiosk-summary?" + params.toString()),
+  ]);
   const rows = await res.json();
+  const summary = summaryRes.ok ? await summaryRes.json() : [];
   const body = document.getElementById("logs-body");
   if (!body) return;
   body.innerHTML = rows
@@ -19,6 +35,7 @@ async function loadLogs() {
         <td>${r.employee_id}</td>
         <td>${r.name}</td>
         <td>${r.department}</td>
+        <td>${kioskLabel(r)}</td>
         <td>${r.event_type}</td>
         <td>${r.status}</td>
         <td>${r.confidence_score ?? ""}</td>
@@ -28,6 +45,35 @@ async function loadLogs() {
       </tr>`
     )
     .join("");
+  const summaryBody = document.getElementById("kiosk-summary-body");
+  if (!summaryBody) return;
+  summaryBody.replaceChildren();
+  if (!summary.length) {
+    const row = document.createElement("tr");
+    const cell = document.createElement("td");
+    cell.colSpan = 6;
+    cell.className = "muted";
+    cell.textContent = "No attendance records match these filters.";
+    row.appendChild(cell);
+    summaryBody.appendChild(row);
+    return;
+  }
+  summary.forEach((item) => {
+    const row = document.createElement("tr");
+    [
+      item.kiosk_name || "No kiosk",
+      item.kiosk_location || "",
+      item.records,
+      item.check_ins,
+      item.check_outs,
+      item.people,
+    ].forEach((value) => {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      row.appendChild(cell);
+    });
+    summaryBody.appendChild(row);
+  });
 }
 
 async function loadLogAudit() {
@@ -129,15 +175,7 @@ async function manualEntry() {
 }
 
 function exportLogs(fmt) {
-  const params = new URLSearchParams();
-  const start = document.getElementById("start_date")?.value;
-  const end = document.getElementById("end_date")?.value;
-  const department = document.getElementById("department")?.value;
-  const status = document.getElementById("status_filter")?.value;
-  if (start) params.set("start_date", start);
-  if (end) params.set("end_date", end);
-  if (department) params.set("department", department);
-  if (status) params.set("status_filter", status);
+  const params = logFilterParams();
   params.set("fmt", fmt);
   window.location.href = "/api/logs/export?" + params.toString();
 }
