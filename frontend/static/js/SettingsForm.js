@@ -115,6 +115,23 @@
     if (deviceSelect) deviceSelect.disabled = useUrl;
   }
 
+  function previewCameraError(err) {
+    const name = (err && err.name) || "";
+    if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError") {
+      return "Permission is blocked. Allow camera access in this browser and try again.";
+    }
+    if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+      return "No camera was found. Connect a camera or choose a network camera URL.";
+    }
+    if (name === "NotReadableError" || name === "TrackStartError" || name === "AbortError") {
+      return "The camera is busy or could not start. Close other apps that use the camera and try again.";
+    }
+    if (name === "OverconstrainedError") {
+      return "The selected camera is not available. Choose another camera and try again.";
+    }
+    return (err && err.message) || "Could not start the camera.";
+  }
+
   function normalizeCameraUrl(rawUrl) {
     let value = String(rawUrl || "").trim();
     if (!value) return "";
@@ -365,7 +382,7 @@
         if (run === previewRun) {
           resultEl.textContent =
             "Network camera unavailable: " + err.message +
-            " Check the full stream URL (for IP Webcam use http://<ip>:8080/video).";
+            " Check the camera URL and that the camera is on.";
         }
       }
       return;
@@ -401,7 +418,7 @@
       loopCalib(run);
     } catch (err) {
       if (run === previewRun) {
-        resultEl.textContent = "Camera unavailable: " + err.message;
+        resultEl.textContent = "Camera unavailable: " + previewCameraError(err);
       }
     }
   }

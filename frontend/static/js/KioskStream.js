@@ -21,11 +21,37 @@
   let reconnectTimer = null;
   let captureBlocked = false;
   let streamSource = video;
+  let cameraRetryTimer = null;
+  let cameraLoopsStarted = false;
+  let cameraErrorShown = false;
+  let stoppingStream = false;
 
   function setStatus(element, state, message) {
     element.className = "status-item " + state;
     element.replaceChildren(document.createElement("i"), document.createTextNode(message));
     element.firstChild.className = "status-dot";
+  }
+
+  function cameraPermissionBlocked(err) {
+    const name = (err && err.name) || "";
+    return name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError";
+  }
+
+  function cameraErrorMessage(err) {
+    const name = (err && err.name) || "";
+    if (cameraPermissionBlocked(err)) {
+      return "Camera permission is blocked. Allow camera access in this browser, then reload the kiosk.";
+    }
+    if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+      return "No camera was found. Connect a camera or choose a network camera URL in Settings.";
+    }
+    if (name === "NotReadableError" || name === "TrackStartError" || name === "AbortError") {
+      return "The camera is busy or could not start. Close other apps that use the camera, then try again.";
+    }
+    if (name === "OverconstrainedError") {
+      return "The saved camera is not available. Choose another camera in Settings.";
+    }
+    return (err && err.message) || "Could not start the camera.";
   }
 
   function audioEnabled() {
@@ -279,6 +305,9 @@
   }
 
   function resetNetworkElements() {
+    networkImage.onerror = null;
+    video.onerror = null;
+    video.onended = null;
     networkImage.hidden = true;
     networkImage.removeAttribute("src");
     networkImage.removeAttribute("crossorigin");
@@ -288,6 +317,28 @@
     video.removeAttribute("crossorigin");
     video.srcObject = null;
     video.load();
+  }
+
+  function stopCameraStream() {
+    if (!cameraStream) return;
+    stoppingStream = true;
+    cameraStream.getTracks().forEach((track) => track.stop());
+    cameraStream = null;
+    setTimeout(() => {
+      stoppingStream = false;
+    }, 0);
+  }
+
+  function scheduleCameraReconnect(message) {
+    if (cameraSettings.camera_enabled === "false") return;
+    if (cameraRetryTimer) return;
+    stopCameraStream();
+    resetNetworkElements();
+    setStatus(cameraStatusEl, "warning", message || "Camera disconnected · reconnecting");
+    cameraRetryTimer = setTimeout(() => {
+      cameraRetryTimer = null;
+      startCamera(true);
+    }, 3000);
   }
 
   async function loadImageStream(url, cors, timeoutMs) {
@@ -325,9 +376,9 @@
           } else {
             setStatus(cameraStatusEl, "ready", "Network camera ready");
           }
-          networkImage.addEventListener("error", () => {
-            setStatus(cameraStatusEl, "error", "Network camera disconnected");
-          });
+          networkImage.onerror = () => {
+            scheduleCameraReconnect("Network camera disconnected · reconnecting");
+          };
           return;
         } catch (err) {
           lastError = err;
@@ -341,9 +392,9 @@
           streamSource = video;
           if (!cors) captureBlocked = true;
           setStatus(cameraStatusEl, cors ? "ready" : "warning", cors ? "Network camera ready" : "Network camera ready · frame capture needs CORS");
-          video.addEventListener("error", () => {
-            setStatus(cameraStatusEl, "error", "Network camera disconnected");
-          });
+          video.onerror = () => {
+            scheduleCameraReconnect("Network camera disconnected · reconnecting");
+          };
           return;
         } catch (err) {
           lastError = err;
@@ -352,7 +403,7 @@
     }
     resetNetworkElements();
     throw new Error(
-      "Could not load the network camera stream. Check the full stream URL (for IP Webcam use http://<ip>:8080/video)."
+      "The network camera is not reachable. Check the camera URL and that the camera is on."
     );
   }
 
@@ -375,6 +426,7 @@
     } else {
       videoConstraints.facingMode = "user";
     }
+    stopCameraStream();
     cameraStream = await navigator.mediaDevices.getUserMedia({
       video: videoConstraints,
       audio: false,
@@ -387,7 +439,9 @@
     setStatus(cameraStatusEl, "ready", "Camera ready");
     cameraStream.getVideoTracks().forEach((track) => {
       track.addEventListener("ended", () => {
-        setStatus(cameraStatusEl, "error", "Camera disconnected");
+        if (!stoppingStream && cameraSettings.camera_source !== "url") {
+          scheduleCameraReconnect("Camera disconnected · reconnecting");
+        }
       });
     });
   }
@@ -396,7 +450,10 @@
     const scratch = document.createElement("canvas");
     function sendFrame() {
       const size = streamSize();
-      if (socket && socket.readyState === 1 && authorized && !sendBusy && size.width) {
+      const frameReady = streamSource === networkImage
+        ? networkImage.naturalWidth > 0
+        : video.videoWidth > 0;
+      if (socket && socket.readyState === 1 && authorized && !sendBusy && frameReady && size.width) {
         if (captureBlocked) {
           setStatus(cameraStatusEl, "warning", "Network camera blocks frame capture (enable CORS)");
         } else {
@@ -443,20 +500,41 @@
     requestAnimationFrame(loop);
   }
 
-  async function startCamera() {
+  function startLoopsOnce() {
+    if (cameraLoopsStarted) return;
+    cameraLoopsStarted = true;
+    startFrameLoop();
+    startDrawLoop();
+  }
+
+  async function startCamera(isRetry) {
     applyWelcomeMessage();
     if (cameraSettings.camera_enabled === "false") {
       setStatus(cameraStatusEl, "warning", "Camera disabled in settings");
       return;
     }
-    setStatus(cameraStatusEl, "warning", "Starting camera");
-    if (cameraSettings.camera_source === "url") {
-      await startNetworkCamera();
-    } else {
-      await startDeviceCamera();
+    setStatus(cameraStatusEl, "warning", isRetry ? "Reconnecting to camera" : "Starting camera");
+    try {
+      if (cameraSettings.camera_source === "url") {
+        await startNetworkCamera();
+      } else {
+        await startDeviceCamera();
+      }
+      cameraErrorShown = false;
+      startLoopsOnce();
+    } catch (err) {
+      const message = cameraErrorMessage(err);
+      if (!cameraErrorShown) {
+        cameraErrorShown = true;
+        toastEl.textContent = "Camera unavailable: " + message;
+        toastEl.className = "toast show late";
+      }
+      if (cameraPermissionBlocked(err)) {
+        setStatus(cameraStatusEl, "error", "Camera permission is blocked");
+        return;
+      }
+      scheduleCameraReconnect("Camera unavailable · retrying");
     }
-    startFrameLoop();
-    startDrawLoop();
   }
 
   async function loadRuntimeSettings() {
@@ -488,10 +566,5 @@
 
   loadRuntimeSettings()
     .catch(() => {})
-    .then(() => startCamera())
-    .catch((err) => {
-      setStatus(cameraStatusEl, "error", "Camera unavailable");
-      toastEl.textContent = "Camera unavailable: " + err.message;
-      toastEl.className = "toast show late";
-    });
+    .then(() => startCamera(false));
 })();
