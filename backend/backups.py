@@ -11,7 +11,7 @@ import zlib
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
-from typing import BinaryIO, cast
+from typing import Any, BinaryIO, cast
 
 from backend.config import (
     BACKUPS_DIR,
@@ -132,6 +132,112 @@ def _validate_database(path: Path) -> None:
         raise ValueError("Backup contains an invalid SQLite database.") from exc
 
 
+def _extract_and_validate(uploaded_archive: BinaryIO, extracted: Path) -> dict[str, int]:
+    uploaded_archive.seek(0)
+    try:
+        archive = zipfile.ZipFile(uploaded_archive, "r")
+    except zipfile.BadZipFile as exc:
+        raise ValueError("Uploaded file is not a valid ZIP backup.") from exc
+
+    with archive:
+        names: set[str] = set()
+        total_size = 0
+        database_member = None
+        members: list[tuple[zipfile.ZipInfo, str]] = []
+        for info in archive.infolist():
+            if info.is_dir():
+                continue
+            name = _safe_archive_name(info.filename)
+            folded_name = name.casefold()
+            if folded_name in names:
+                raise ValueError(f"Backup contains duplicate file: {name}")
+            names.add(folded_name)
+            if info.file_size > _MAX_FILE_BYTES and name != "attendance.db":
+                raise ValueError(f"Backup file is too large: {name}")
+            if name == "attendance.db" and info.file_size > _MAX_DATABASE_BYTES:
+                raise ValueError("Backup database exceeds the 1 GiB restore limit.")
+            total_size += info.file_size
+            if total_size > MAX_ARCHIVE_BYTES:
+                raise ValueError("Backup exceeds the 4 GiB restore limit.")
+            mode = info.external_attr >> 16
+            file_type = stat.S_IFMT(mode)
+            if file_type not in {0, stat.S_IFREG}:
+                raise ValueError("Backup contains an unsupported non-regular file.")
+            if info.flag_bits & 0x1:
+                raise ValueError("Encrypted backups are not supported.")
+            members.append((info, name))
+            if name == "attendance.db":
+                database_member = info
+        if database_member is None:
+            raise ValueError("Backup does not contain attendance.db.")
+
+        try:
+            for info, name in members:
+                destination = extracted.joinpath(*name.split("/"))
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with archive.open(info, "r") as source, destination.open("wb") as target:
+                    shutil.copyfileobj(source, target)
+        except (zipfile.BadZipFile, RuntimeError, zlib.error) as exc:
+            raise ValueError("Backup archive is encrypted or contains corrupt data.") from exc
+
+    _validate_database(extracted / "attendance.db")
+    return {"file_count": len(members), "total_bytes": total_size}
+
+
+def _read_manifest(extracted: Path) -> dict[str, Any]:
+    manifest_path = extracted / "manifest.json"
+    if not manifest_path.is_file() or manifest_path.stat().st_size > 65536:
+        return {}
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _database_counts(path: Path) -> dict[str, int]:
+    with closing(sqlite3.connect(path)) as connection:
+        return {
+            "employees": connection.execute(
+                "SELECT COUNT(*) FROM employees"
+            ).fetchone()[0],
+            "attendance_logs": connection.execute(
+                "SELECT COUNT(*) FROM attendance_logs"
+            ).fetchone()[0],
+            "face_embeddings": connection.execute(
+                "SELECT COUNT(*) FROM face_embeddings"
+            ).fetchone()[0],
+        }
+
+
+def verify_backup(uploaded_archive: BinaryIO) -> dict[str, Any]:
+    """Check a backup archive without changing current data."""
+    data_dir = DB_PATH.parent
+    data_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".attendance-verify-", dir=data_dir) as temp:
+        extracted = Path(temp) / "contents"
+        extracted.mkdir()
+        summary = _extract_and_validate(uploaded_archive, extracted)
+        counts = _database_counts(extracted / "attendance.db")
+        manifest = _read_manifest(extracted)
+        faces_dir = extracted / "faces"
+        face_images = (
+            sum(1 for path in faces_dir.rglob("*") if path.is_file())
+            if faces_dir.exists()
+            else 0
+        )
+        return {
+            "ok": True,
+            "file_count": summary["file_count"],
+            "total_bytes": summary["total_bytes"],
+            "created_at": manifest.get("created_at"),
+            "employees": counts["employees"],
+            "attendance_records": counts["attendance_logs"],
+            "face_embeddings": counts["face_embeddings"],
+            "face_images": face_images,
+        }
+
+
 def restore_backup(
     uploaded_archive: BinaryIO, directory: str | Path | None = None
 ) -> Path:
@@ -145,55 +251,8 @@ def restore_backup(
         extracted = work_dir / "contents"
         extracted.mkdir()
 
-        uploaded_archive.seek(0)
-        try:
-            archive = zipfile.ZipFile(uploaded_archive, "r")
-        except zipfile.BadZipFile as exc:
-            raise ValueError("Uploaded file is not a valid ZIP backup.") from exc
-
-        with archive:
-            names: set[str] = set()
-            total_size = 0
-            database_member = None
-            members: list[tuple[zipfile.ZipInfo, str]] = []
-            for info in archive.infolist():
-                if info.is_dir():
-                    continue
-                name = _safe_archive_name(info.filename)
-                folded_name = name.casefold()
-                if folded_name in names:
-                    raise ValueError(f"Backup contains duplicate file: {name}")
-                names.add(folded_name)
-                if info.file_size > _MAX_FILE_BYTES and name != "attendance.db":
-                    raise ValueError(f"Backup file is too large: {name}")
-                if name == "attendance.db" and info.file_size > _MAX_DATABASE_BYTES:
-                    raise ValueError("Backup database exceeds the 1 GiB restore limit.")
-                total_size += info.file_size
-                if total_size > MAX_ARCHIVE_BYTES:
-                    raise ValueError("Backup exceeds the 4 GiB restore limit.")
-                mode = info.external_attr >> 16
-                file_type = stat.S_IFMT(mode)
-                if file_type not in {0, stat.S_IFREG}:
-                    raise ValueError("Backup contains an unsupported non-regular file.")
-                if info.flag_bits & 0x1:
-                    raise ValueError("Encrypted backups are not supported.")
-                members.append((info, name))
-                if name == "attendance.db":
-                    database_member = info
-            if database_member is None:
-                raise ValueError("Backup does not contain attendance.db.")
-
-            try:
-                for info, name in members:
-                    destination = extracted.joinpath(*name.split("/"))
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    with archive.open(info, "r") as source, destination.open("wb") as target:
-                        shutil.copyfileobj(source, target)
-            except (zipfile.BadZipFile, RuntimeError, zlib.error) as exc:
-                raise ValueError("Backup archive is encrypted or contains corrupt data.") from exc
-
+        _extract_and_validate(uploaded_archive, extracted)
         staged_db = extracted / "attendance.db"
-        _validate_database(staged_db)
         safety_backup = create_backup(backup_dir)
 
         rollback_db = work_dir / "current-attendance.db"

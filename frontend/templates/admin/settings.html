@@ -68,14 +68,18 @@
   </div>
 </div>
 <form id="restore-backup-form" class="panel" style="margin-top:16px">
-  <h2>Restore a local backup</h2>
-  <p class="muted">Restoring replaces current attendance records, employees, face images, and embeddings. A safety backup of the current data will be saved first.</p>
+  <h2>Verify or restore a local backup</h2>
+  <p class="muted">Verify checks a backup ZIP file without changing current data. Restoring replaces current attendance records, employees, face images, and embeddings. A safety backup of the current data will be saved first.</p>
   <label for="restore-backup-file">Backup ZIP file</label>
   <input id="restore-backup-file" name="file" type="file" accept=".zip,application/zip" required>
-  <button class="btn secondary" type="submit">Restore backup</button>
+  <div class="row">
+    <button class="btn secondary" type="button" id="verify-backup">Verify backup</button>
+    <button class="btn secondary" type="submit">Restore backup</button>
+  </div>
+  <p id="verify-backup-status" role="status" aria-live="polite"></p>
   <p id="restore-backup-status" role="status" aria-live="polite"></p>
 </form>
 {% endblock %}
 {% block scripts %}
-<script src="/static/js/SettingsForm.js?v=camera-preview-fix-4"></script>
+<script src="/static/js/SettingsForm.js?v=backup-verify-1"></script>
 {% endblock %}

@@ -8,6 +8,8 @@
   const resultEl = document.getElementById("calib-result");
   const restoreForm = document.getElementById("restore-backup-form");
   const restoreStatusEl = document.getElementById("restore-backup-status");
+  const verifyButton = document.getElementById("verify-backup");
+  const verifyStatusEl = document.getElementById("verify-backup-status");
   const sourceSelect = document.getElementById("camera_source");
   const deviceSelect = document.getElementById("camera_device_id");
   const urlInput = document.getElementById("camera_url");
@@ -73,6 +75,47 @@
       if (submitButton) submitButton.disabled = false;
     }
   });
+
+  if (verifyButton && verifyStatusEl) {
+    verifyButton.addEventListener("click", async () => {
+      const fileInput = document.getElementById("restore-backup-file");
+      const file = fileInput && fileInput.files[0];
+      if (!file) {
+        verifyStatusEl.textContent = "Select a ZIP backup file first.";
+        if (fileInput) fileInput.focus();
+        return;
+      }
+      verifyButton.disabled = true;
+      verifyStatusEl.textContent = "Checking backup...";
+      try {
+        const formData = new FormData();
+        formData.append("file", file, file.name);
+        const response = await fetch("/api/backup/verify", {
+          method: "POST",
+          credentials: "same-origin",
+          body: formData,
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          verifyStatusEl.textContent =
+            result.detail || "Could not verify this backup.";
+          return;
+        }
+        const parts = [
+          `Backup is valid. ${result.file_count} files.`,
+        ];
+        if (result.created_at) parts.push(`Created ${result.created_at}.`);
+        parts.push(`Employees: ${result.employees}.`);
+        parts.push(`Attendance records: ${result.attendance_records}.`);
+        parts.push(`Face image files: ${result.face_images}.`);
+        verifyStatusEl.textContent = parts.join(" ");
+      } catch (err) {
+        verifyStatusEl.textContent = "Verify request failed: " + err.message;
+      } finally {
+        verifyButton.disabled = false;
+      }
+    });
+  }
 
   restoreForm.addEventListener("submit", async (e) => {
     e.preventDefault();

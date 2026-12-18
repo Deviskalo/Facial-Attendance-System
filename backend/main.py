@@ -2365,6 +2365,29 @@ async def api_backup_export(request: Request):
     return {"ticket": ticket, "filename": archive.name}
 
 
+@app.post("/api/backup/verify")
+async def api_verify_backup(request: Request, file: UploadFile = File(...)):
+    if denied := _deny_api(request):
+        return denied
+    if not file.filename or not file.filename.lower().endswith(".zip"):
+        raise HTTPException(400, "Select a ZIP backup file.")
+    if file.size is not None and file.size > backups.MAX_ARCHIVE_BYTES:
+        raise HTTPException(413, "Backup file exceeds the 4 GiB limit.")
+    try:
+        result = await asyncio.to_thread(backups.verify_backup, file.file)
+    except (ValueError, zipfile.BadZipFile) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except OSError as exc:
+        logger.exception("Could not verify the uploaded attendance backup.")
+        raise HTTPException(500, f"Could not verify backup: {exc}") from exc
+    except Exception as exc:
+        logger.exception("Could not verify the uploaded attendance backup.")
+        raise HTTPException(500, "Could not verify this backup.") from exc
+    finally:
+        await file.close()
+    return result
+
+
 @app.post("/api/backup/restore")
 async def api_restore_backup(request: Request, file: UploadFile = File(...)):
     if denied := _deny_api(request):
