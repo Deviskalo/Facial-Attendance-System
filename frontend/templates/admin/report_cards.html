@@ -1,0 +1,59 @@
+{% extends "admin/base.html" %}
+{% block title %}Report cards{% endblock %}
+{% block content %}
+<div class="topbar">
+  <h1>Report cards</h1>
+  <a class="btn" href="/admin/exams">Exams</a>
+</div>
+
+<div class="panel">
+  <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+    <label>Student
+      <select id="report-student">
+        <option value="">Choose a student</option>
+        {% for s in students %}
+        <option value="{{ s.id }}" {% if s.id == selected_student %}selected{% endif %}>{{ s.name }} ({{ s.id }})</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button class="btn" id="load-report" type="button">Load</button>
+    {% if selected_student %}
+    <a class="btn secondary" href="/api/report-cards/export?student_id={{ selected_student }}">Export CSV</a>
+    {% endif %}
+  </div>
+</div>
+
+<div class="panel" style="margin-top:12px">
+  <table>
+    <thead><tr><th>Subject</th><th>Exam</th><th>Date</th><th>Score</th><th>Max</th><th>Teacher</th><th>Remarks</th></tr></thead>
+    <tbody>
+      {% for r in rows %}
+      <tr>
+        <td>{{ r.subject_name or '' }}</td>
+        <td>{{ r.title }}</td>
+        <td>{{ r.exam_date or '' }}</td>
+        <td>{{ r.score if r.score is not none else '' }}</td>
+        <td>{{ r.max_score }}</td>
+        <td>{{ r.teacher_name or '' }}</td>
+        <td>{{ r.remarks or '' }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7" class="muted">No exam scores for this student.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if rows %}
+  {% set total = rows|length %}
+  {% set scored = rows|selectattr('score', 'defined')|list %}
+  {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+  document.getElementById('load-report').addEventListener('click', () => {
+    const sid = document.getElementById('report-student').value;
+    if (!sid) return alert('Choose a student.');
+    location.href = '/admin/report-cards?student_id=' + encodeURIComponent(sid);
+  });
+</script>
+{% endblock %}

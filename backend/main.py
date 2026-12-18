@@ -2234,6 +2234,308 @@ async def mobile_api_submit_assignment(request: Request, assignment_id: int):
     return {'ok': True, 'submission': result}
 
 
+@app.get('/admin/exams', response_class=HTMLResponse)
+async def admin_exams(request: Request):
+    redirect = require_admin_redirect(request)
+    if redirect:
+        return redirect
+    class_id = request.query_params.get('class_id')
+    class_id_int = int(class_id) if class_id else None
+    exams = db.list_exams(class_id=class_id_int)
+    return _render(
+        request,
+        'admin/exams.html',
+        {
+            'exams': exams,
+            'classes': db.list_classes(),
+            'subjects': db.list_subjects(),
+            'teachers': db.list_teaching_candidates(),
+            'active': 'exams',
+            'selected_class': class_id_int,
+        },
+    )
+
+
+@app.get('/admin/exams/{exam_id}', response_class=HTMLResponse)
+async def admin_exam_detail(request: Request, exam_id: int):
+    redirect = require_admin_redirect(request)
+    if redirect:
+        return redirect
+    exam = db.get_exam(exam_id)
+    if not exam:
+        raise HTTPException(404, 'Exam not found')
+    students = db.list_students_in_class_with_scores(exam['class_id'], exam_id) if exam.get('class_id') else []
+    return _render(
+        request,
+        'admin/exam_detail.html',
+        {
+            'exam': exam,
+            'students': students,
+            'active': 'exams',
+        },
+    )
+
+
+@app.get('/admin/report-cards', response_class=HTMLResponse)
+async def admin_report_cards(request: Request):
+    redirect = require_admin_redirect(request)
+    if redirect:
+        return redirect
+    student_id = request.query_params.get('student_id')
+    rows = db.get_student_report_card(student_id) if student_id else []
+    # group students for selector
+    students = []
+    for cls in db.list_classes():
+        for s in db.get_students_in_class(cls['id']):
+            students.append(s)
+    students.sort(key=lambda x: x['name'])
+    return _render(
+        request,
+        'admin/report_cards.html',
+        {
+            'rows': rows,
+            'students': students,
+            'selected_student': student_id,
+            'active': 'exams',
+        },
+    )
+
+
+@app.get('/api/exams')
+async def api_list_exams(
+    request: Request,
+    class_id: Optional[int] = None,
+    subject_id: Optional[int] = None,
+    teacher_id: Optional[str] = None,
+):
+    if denied := _deny_api(request):
+        return denied
+    return db.list_exams(class_id=class_id, subject_id=subject_id, teacher_id=teacher_id)
+
+
+@app.post('/api/exams')
+async def api_create_exam(request: Request):
+    if denied := _deny_api(request):
+        return denied
+    payload = await request.json()
+    if not isinstance(payload, dict):
+        raise HTTPException(400, 'Exam details must be a JSON object.')
+    title = str(payload.get('title') or '').strip()
+    if not title:
+        raise HTTPException(400, 'Exam title is required.')
+    class_id = payload.get('class_id')
+    if class_id is not None and class_id != '':
+        try:
+            class_id = int(class_id)
+        except (TypeError, ValueError):
+            raise HTTPException(400, 'Choose a valid class.')
+        if not any(c['id'] == class_id for c in db.list_classes()):
+            raise HTTPException(400, 'Choose a valid class.')
+    else:
+        class_id = None
+    subject_id = payload.get('subject_id')
+    if subject_id is not None and subject_id != '':
+        try:
+            subject_id = int(subject_id)
+        except (TypeError, ValueError):
+            raise HTTPException(400, 'Choose a valid subject.')
+        if not db.get_subject(subject_id):
+            raise HTTPException(400, 'Choose a valid subject.')
+    else:
+        subject_id = None
+    teacher_id = str(payload.get('teacher_id') or '').strip() or None
+    if teacher_id is not None:
+        teacher = db.get_employee(teacher_id)
+        if not teacher or str(teacher.get('role') or '').upper() != 'TEACHER':
+            raise HTTPException(400, 'Choose a valid teacher.')
+    exam_date = str(payload.get('exam_date') or '').strip() or None
+    if exam_date:
+        try:
+            datetime.strptime(exam_date, '%Y-%m-%d')
+        except ValueError:
+            raise HTTPException(400, 'Exam date must use YYYY-MM-DD format.')
+    max_score = payload.get('max_score', 100)
+    try:
+        max_score = float(max_score)
+    except (TypeError, ValueError):
+        raise HTTPException(400, 'Max score must be a number.')
+    if max_score <= 0:
+        raise HTTPException(400, 'Max score must be greater than zero.')
+    created = db.create_exam(
+        title=title,
+        class_id=class_id,
+        subject_id=subject_id,
+        teacher_id=teacher_id,
+        exam_date=exam_date,
+        max_score=max_score,
+    )
+    return created
+
+
+@app.get('/api/exams/{exam_id}')
+async def api_get_exam(request: Request, exam_id: int):
+    if denied := _deny_api(request):
+        return denied
+    exam = db.get_exam(exam_id)
+    if not exam:
+        raise HTTPException(404, 'Exam not found.')
+    return exam
+
+
+@app.patch('/api/exams/{exam_id}')
+async def api_update_exam(request: Request, exam_id: int):
+    if denied := _deny_api(request):
+        return denied
+    exam = db.get_exam(exam_id)
+    if not exam:
+        raise HTTPException(404, 'Exam not found.')
+    payload = await request.json()
+    if not isinstance(payload, dict):
+        raise HTTPException(400, 'Exam details must be a JSON object.')
+    fields = {}
+    if 'title' in payload:
+        title = str(payload.get('title') or '').strip()
+        if not title:
+            raise HTTPException(400, 'Exam title is required.')
+        fields['title'] = title
+    if 'class_id' in payload:
+        cid = payload.get('class_id')
+        if cid is None or cid == '':
+            fields['class_id'] = None
+        else:
+            try:
+                cid = int(cid)
+            except (TypeError, ValueError):
+                raise HTTPException(400, 'Choose a valid class.')
+            if not any(c['id'] == cid for c in db.list_classes()):
+                raise HTTPException(400, 'Choose a valid class.')
+            fields['class_id'] = cid
+    if 'subject_id' in payload:
+        sid = payload.get('subject_id')
+        if sid is None or sid == '':
+            fields['subject_id'] = None
+        else:
+            try:
+                sid = int(sid)
+            except (TypeError, ValueError):
+                raise HTTPException(400, 'Choose a valid subject.')
+            if not db.get_subject(sid):
+                raise HTTPException(400, 'Choose a valid subject.')
+            fields['subject_id'] = sid
+    if 'teacher_id' in payload:
+        tid = str(payload.get('teacher_id') or '').strip() or None
+        if tid is not None:
+            teacher = db.get_employee(tid)
+            if not teacher or str(teacher.get('role') or '').upper() != 'TEACHER':
+                raise HTTPException(400, 'Choose a valid teacher.')
+        fields['teacher_id'] = tid
+    if 'exam_date' in payload:
+        dd = str(payload.get('exam_date') or '').strip() or None
+        if dd:
+            try:
+                datetime.strptime(dd, '%Y-%m-%d')
+            except ValueError:
+                raise HTTPException(400, 'Exam date must use YYYY-MM-DD format.')
+        fields['exam_date'] = dd
+    if 'max_score' in payload:
+        try:
+            ms = float(payload.get('max_score'))
+        except (TypeError, ValueError):
+            raise HTTPException(400, 'Max score must be a number.')
+        if ms <= 0:
+            raise HTTPException(400, 'Max score must be greater than zero.')
+        fields['max_score'] = ms
+    db.update_exam(exam_id, **fields)
+    return db.get_exam(exam_id)
+
+
+@app.delete('/api/exams/{exam_id}')
+async def api_delete_exam(request: Request, exam_id: int):
+    if denied := _deny_api(request):
+        return denied
+    if not db.get_exam(exam_id):
+        raise HTTPException(404, 'Exam not found.')
+    db.delete_exam(exam_id)
+    return {'ok': True}
+
+
+@app.get('/api/exams/{exam_id}/scores')
+async def api_list_exam_scores(request: Request, exam_id: int):
+    if denied := _deny_api(request):
+        return denied
+    if not db.get_exam(exam_id):
+        raise HTTPException(404, 'Exam not found.')
+    return db.list_exam_scores(exam_id)
+
+
+@app.post('/api/exams/{exam_id}/scores')
+async def api_record_exam_scores(request: Request, exam_id: int):
+    if denied := _deny_api(request):
+        return denied
+    exam = db.get_exam(exam_id)
+    if not exam:
+        raise HTTPException(404, 'Exam not found.')
+    payload = await request.json()
+    if not isinstance(payload, dict):
+        raise HTTPException(400, 'Score details must be a JSON object.')
+    records = payload.get('records')
+    if not isinstance(records, list):
+        raise HTTPException(400, 'Provide score records.')
+    valid_students = set()
+    if exam.get('class_id'):
+        valid_students = {s['id'] for s in db.get_students_in_class(exam['class_id'])}
+    for item in records:
+        if not isinstance(item, dict):
+            continue
+        sid = str(item.get('student_id') or '').strip()
+        if not sid:
+            continue
+        if valid_students and sid not in valid_students:
+            raise HTTPException(400, 'Student is not in this exam\'s class.')
+        score = item.get('score')
+        if score is not None and score != '':
+            try:
+                score = float(score)
+            except (TypeError, ValueError):
+                raise HTTPException(400, 'Score must be a number.')
+            if score < 0 or score > exam['max_score']:
+                raise HTTPException(400, f'Score must be between 0 and {exam["max_score"]}.')
+        else:
+            score = None
+        remarks = str(item.get('remarks') or '').strip()
+        db.record_exam_score(exam_id, sid, score=score, remarks=remarks)
+    return {'ok': True}
+
+
+@app.get('/api/report-cards/export')
+async def api_export_report_card(request: Request, student_id: str):
+    if denied := _deny_api(request):
+        return denied
+    rows = db.get_student_report_card(student_id)
+    # Build CSV
+    import csv
+    import io
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(['Subject', 'Exam', 'Date', 'Score', 'Max score', 'Teacher', 'Remarks'])
+    for r in rows:
+        writer.writerow([
+            r.get('subject_name') or '',
+            r.get('title') or '',
+            r.get('exam_date') or '',
+            r.get('score') if r.get('score') is not None else '',
+            r.get('max_score'),
+            r.get('teacher_name') or '',
+            r.get('remarks') or '',
+        ])
+    from fastapi.responses import Response
+    return Response(
+        content=buf.getvalue(),
+        media_type='text/csv',
+        headers={'Content-Disposition': f'attachment; filename="report_card_{student_id}.csv"'},
+    )
+
+
 def _clean_room_payload(data: Any) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise HTTPException(400, "Room details must be a JSON object.")

@@ -1,0 +1,104 @@
+{% extends "admin/base.html" %}
+{% block title %}Exams{% endblock %}
+{% block content %}
+<div class="topbar">
+  <h1>Exams</h1>
+  <a class="btn secondary" href="/admin/report-cards">Report cards</a>
+</div>
+
+<div class="panel">
+  <h3>Create exam</h3>
+  <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+    <input id="exam-title" placeholder="Title" style="flex:1;min-width:200px">
+    <select id="exam-class">
+      <option value="">No class</option>
+      {% for c in classes %}
+      <option value="{{ c.id }}" {% if selected_class == c.id %}selected{% endif %}>{{ c.name }}</option>
+      {% endfor %}
+    </select>
+    <select id="exam-subject">
+      <option value="">No subject</option>
+      {% for s in subjects %}
+      <option value="{{ s.id }}">{{ s.name }}</option>
+      {% endfor %}
+    </select>
+    <select id="exam-teacher">
+      <option value="">No teacher</option>
+      {% for t in teachers %}
+      <option value="{{ t.id }}">{{ t.name }}</option>
+      {% endfor %}
+    </select>
+    <input id="exam-date" type="date" aria-label="Exam date">
+    <input id="exam-max" type="number" value="100" min="1" placeholder="Max score" style="width:100px">
+  </div>
+  <button class="btn" id="create-exam" type="button" style="margin-top:8px">Create</button>
+  <p id="exam-status" aria-live="polite"></p>
+</div>
+
+<div class="panel" style="margin-top:12px">
+  <table>
+    <thead><tr><th>Title</th><th>Class</th><th>Subject</th><th>Teacher</th><th>Date</th><th>Max</th><th></th></tr></thead>
+    <tbody>
+      {% for e in exams %}
+      <tr>
+        <td><a href="/admin/exams/{{ e.id }}">{{ e.title }}</a></td>
+        <td>{{ e.class_name or 'All' }}</td>
+        <td>{{ e.subject_name or '' }}</td>
+        <td>{{ e.teacher_name or '' }}</td>
+        <td>{{ e.exam_date or '' }}</td>
+        <td>{{ e.max_score }}</td>
+        <td><button class="btn danger delete-exam" type="button" data-id="{{ e.id }}">Delete</button></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7" class="muted">No exams yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+  document.getElementById('create-exam').addEventListener('click', async () => {
+    const title = document.getElementById('exam-title').value.trim();
+    const status = document.getElementById('exam-status');
+    if (!title) return alert('Enter a title.');
+    const cls = document.getElementById('exam-class').value;
+    const subj = document.getElementById('exam-subject').value;
+    const teacher = document.getElementById('exam-teacher').value;
+    const date = document.getElementById('exam-date').value;
+    const max = document.getElementById('exam-max').value;
+    try {
+      const res = await fetch('/api/exams', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          title,
+          class_id: cls || null,
+          subject_id: subj || null,
+          teacher_id: teacher || null,
+          exam_date: date || null,
+          max_score: max || 100
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Could not create exam.');
+      location.reload();
+    } catch (err) {
+      status.textContent = 'Could not create exam: ' + err.message;
+    }
+  });
+
+  document.querySelectorAll('.delete-exam').forEach((button) => {
+    button.addEventListener('click', async () => {
+      if (!confirm('Delete this exam and its scores?')) return;
+      try {
+        const res = await fetch('/api/exams/' + button.dataset.id, {method: 'DELETE'});
+        if (!res.ok) throw new Error('Could not delete.');
+        location.reload();
+      } catch (err) {
+        alert(err.message);
+      }
+    });
+  });
+</script>
+{% endblock %}

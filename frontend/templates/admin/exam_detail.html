@@ -1,0 +1,64 @@
+{% extends "admin/base.html" %}
+{% block title %}Exam: {{ exam.title }}{% endblock %}
+{% block content %}
+<div class="topbar">
+  <h1>{{ exam.title }}</h1>
+  <a class="btn" href="/admin/exams">Back to exams</a>
+</div>
+
+<div class="panel">
+  <p class="muted">
+    Class: {{ exam.class_name or 'All' }} ·
+    Subject: {{ exam.subject_name or 'None' }} ·
+    Teacher: {{ exam.teacher_name or 'None' }} ·
+    Date: {{ exam.exam_date or 'No date' }} ·
+    Max score: {{ exam.max_score }}
+  </p>
+</div>
+
+<div class="panel" style="margin-top:12px">
+  <h3>Record scores</h3>
+  <table>
+    <thead><tr><th>Student</th><th>Score (0–{{ exam.max_score }})</th><th>Remarks</th></tr></thead>
+    <tbody>
+      {% for s in students %}
+      <tr>
+        <td>{{ s.name }}</td>
+        <td><input class="score-input" data-student="{{ s.id }}" type="number" min="0" max="{{ exam.max_score }}" step="0.5" value="{{ s.score if s.score is not none else '' }}" style="width:100px"></td>
+        <td><input class="remarks-input" data-student="{{ s.id }}" value="{{ s.remarks }}" style="width:100%"></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="3" class="muted">No students in this class.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <button class="btn" id="save-scores" type="button" style="margin-top:10px">Save scores</button>
+  <p id="score-status" aria-live="polite"></p>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+  document.getElementById('save-scores').addEventListener('click', async () => {
+    const status = document.getElementById('score-status');
+    const records = [];
+    document.querySelectorAll('.score-input').forEach((input) => {
+      const studentId = input.dataset.student;
+      const value = input.value.trim();
+      const remarks = document.querySelector('.remarks-input[data-student="' + studentId + '"]').value.trim();
+      records.push({student_id: studentId, score: value === '' ? null : value, remarks});
+    });
+    try {
+      const res = await fetch('/api/exams/{{ exam.id }}/scores', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({records})
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Could not save scores.');
+      status.textContent = 'Scores saved.';
+    } catch (err) {
+      status.textContent = 'Could not save scores: ' + err.message;
+    }
+  });
+</script>
+{% endblock %}

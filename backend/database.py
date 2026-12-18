@@ -145,6 +145,31 @@ def init_db() -> None:
                 FOREIGN KEY(student_id) REFERENCES employees(id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS exams (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                class_id INTEGER,
+                subject_id INTEGER,
+                teacher_id TEXT,
+                exam_date TEXT,
+                max_score REAL NOT NULL DEFAULT 100,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(class_id) REFERENCES classes(id) ON DELETE CASCADE,
+                FOREIGN KEY(subject_id) REFERENCES subjects(id) ON DELETE SET NULL,
+                FOREIGN KEY(teacher_id) REFERENCES employees(id) ON DELETE SET NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS exam_scores (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                exam_id INTEGER NOT NULL,
+                student_id TEXT NOT NULL,
+                score REAL,
+                remarks TEXT NOT NULL DEFAULT '',
+                UNIQUE(exam_id, student_id),
+                FOREIGN KEY(exam_id) REFERENCES exams(id) ON DELETE CASCADE,
+                FOREIGN KEY(student_id) REFERENCES employees(id) ON DELETE CASCADE
+            );
+
             CREATE TABLE IF NOT EXISTS class_teachers (
                 teacher_id TEXT NOT NULL,
                 class_id INTEGER NOT NULL,
@@ -1975,6 +2000,157 @@ def grade_submission(
 def delete_submissions_for_assignment(assignment_id: int) -> None:
     with get_db() as conn:
         conn.execute("DELETE FROM assignment_submissions WHERE assignment_id = ?", (assignment_id,))
+
+
+# Exams, grades, and report cards helpers
+def create_exam(
+    title: str,
+    class_id: Optional[int] = None,
+    subject_id: Optional[int] = None,
+    teacher_id: Optional[str] = None,
+    exam_date: Optional[str] = None,
+    max_score: float = 100,
+) -> dict[str, Any]:
+    with get_db() as conn:
+        cur = conn.execute(
+            "INSERT INTO exams (title, class_id, subject_id, teacher_id, exam_date, max_score) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (title, class_id, subject_id, teacher_id, exam_date, max_score),
+        )
+        eid = cur.lastrowid
+    return get_exam(eid)  # type: ignore[return-value]
+
+
+def get_exam(exam_id: int) -> Optional[dict[str, Any]]:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT e.*, c.name AS class_name, s.name AS subject_name, "
+            "s.code AS subject_code, t.name AS teacher_name "
+            "FROM exams e "
+            "LEFT JOIN classes c ON c.id = e.class_id "
+            "LEFT JOIN subjects s ON s.id = e.subject_id "
+            "LEFT JOIN employees t ON t.id = e.teacher_id "
+            "WHERE e.id = ?",
+            (exam_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def list_exams(
+    class_id: Optional[int] = None,
+    subject_id: Optional[int] = None,
+    teacher_id: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    sql = (
+        "SELECT e.*, c.name AS class_name, s.name AS subject_name, "
+        "s.code AS subject_code, t.name AS teacher_name "
+        "FROM exams e "
+        "LEFT JOIN classes c ON c.id = e.class_id "
+        "LEFT JOIN subjects s ON s.id = e.subject_id "
+        "LEFT JOIN employees t ON t.id = e.teacher_id "
+        "WHERE 1=1"
+    )
+    params: list[Any] = []
+    if class_id is not None:
+        sql += " AND e.class_id = ?"
+        params.append(class_id)
+    if subject_id is not None:
+        sql += " AND e.subject_id = ?"
+        params.append(subject_id)
+    if teacher_id is not None:
+        sql += " AND e.teacher_id = ?"
+        params.append(teacher_id)
+    sql += " ORDER BY e.exam_date IS NULL, e.exam_date, e.created_at DESC"
+    with get_db() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [dict(row) for row in rows]
+
+
+def update_exam(exam_id: int, **fields: Any) -> None:
+    allowed = {"title", "class_id", "subject_id", "teacher_id", "exam_date", "max_score"}
+    changes = {k: v for k, v in fields.items() if k in allowed}
+    if not changes:
+        return
+    parts = [f"{k} = ?" for k in changes]
+    values = list(changes.values()) + [exam_id]
+    with get_db() as conn:
+        conn.execute(f"UPDATE exams SET {', '.join(parts)} WHERE id = ?", values)
+
+
+def delete_exam(exam_id: int) -> None:
+    with get_db() as conn:
+        conn.execute("DELETE FROM exam_scores WHERE exam_id = ?", (exam_id,))
+        conn.execute("DELETE FROM exams WHERE id = ?", (exam_id,))
+
+
+def record_exam_score(
+    exam_id: int, student_id: str, score: Optional[float] = None, remarks: str = ""
+) -> dict[str, Any]:
+    with get_db() as conn:
+        existing = conn.execute(
+            "SELECT id FROM exam_scores WHERE exam_id = ? AND student_id = ?",
+            (exam_id, student_id),
+        ).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE exam_scores SET score = ?, remarks = ? WHERE id = ?",
+                (score, remarks, existing["id"]),
+            )
+            sid = existing["id"]
+        else:
+            cur = conn.execute(
+                "INSERT INTO exam_scores (exam_id, student_id, score, remarks) VALUES (?, ?, ?, ?)",
+                (exam_id, student_id, score, remarks),
+            )
+            sid = cur.lastrowid
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT es.*, e.name AS student_name FROM exam_scores es "
+            "JOIN employees e ON e.id = es.student_id WHERE es.id = ?",
+            (sid,),
+        ).fetchone()
+    return dict(row) if row else {"id": sid}
+
+
+def list_exam_scores(exam_id: int) -> list[dict[str, Any]]:
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT es.*, e.name AS student_name "
+            "FROM exam_scores es JOIN employees e ON e.id = es.student_id "
+            "WHERE es.exam_id = ? ORDER BY e.name",
+            (exam_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_student_report_card(student_id: str) -> list[dict[str, Any]]:
+    # Returns exam scores grouped by exam for a student.
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT es.score, es.remarks, e.title, e.exam_date, e.max_score, "
+            "c.name AS class_name, s.name AS subject_name, s.code AS subject_code, "
+            "t.name AS teacher_name "
+            "FROM exam_scores es "
+            "JOIN exams e ON e.id = es.exam_id "
+            "LEFT JOIN classes c ON c.id = e.class_id "
+            "LEFT JOIN subjects s ON s.id = e.subject_id "
+            "LEFT JOIN employees t ON t.id = e.teacher_id "
+            "WHERE es.student_id = ? "
+            "ORDER BY e.exam_date IS NULL, e.exam_date, s.name COLLATE NOCASE",
+            (student_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def list_students_in_class_with_scores(class_id: int, exam_id: int) -> list[dict[str, Any]]:
+    students = get_students_in_class(class_id)
+    scores = {s["student_id"]: s for s in list_exam_scores(exam_id)}
+    for s in students:
+        sc = scores.get(s["id"])
+        s["score"] = sc["score"] if sc else None
+        s["remarks"] = sc["remarks"] if sc else ""
+        s["submission_id"] = sc["id"] if sc else None
+    return students
 
 
 def create_kiosk(
