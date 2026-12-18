@@ -107,6 +107,59 @@ def init_db() -> None:
                 FOREIGN KEY(class_id) REFERENCES classes(id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS subjects (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                code TEXT NOT NULL DEFAULT '',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS teaching_assignments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                class_id INTEGER NOT NULL,
+                subject_id INTEGER NOT NULL,
+                teacher_id TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(class_id, subject_id, teacher_id),
+                FOREIGN KEY(class_id) REFERENCES classes(id) ON DELETE CASCADE,
+                FOREIGN KEY(subject_id) REFERENCES subjects(id) ON DELETE CASCADE,
+                FOREIGN KEY(teacher_id) REFERENCES employees(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS rooms (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                capacity INTEGER,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS periods (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                label TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                start_time TEXT NOT NULL,
+                end_time TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS timetable_entries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                class_id INTEGER NOT NULL,
+                subject_id INTEGER NOT NULL,
+                teacher_id TEXT NOT NULL,
+                room_id INTEGER NOT NULL,
+                period_id INTEGER NOT NULL,
+                day_of_week INTEGER NOT NULL CHECK (day_of_week BETWEEN 1 AND 7),
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(class_id, day_of_week, period_id),
+                UNIQUE(room_id, day_of_week, period_id),
+                UNIQUE(teacher_id, day_of_week, period_id),
+                FOREIGN KEY(class_id) REFERENCES classes(id) ON DELETE CASCADE,
+                FOREIGN KEY(subject_id) REFERENCES subjects(id) ON DELETE CASCADE,
+                FOREIGN KEY(teacher_id) REFERENCES employees(id) ON DELETE CASCADE,
+                FOREIGN KEY(room_id) REFERENCES rooms(id) ON DELETE CASCADE,
+                FOREIGN KEY(period_id) REFERENCES periods(id) ON DELETE CASCADE
+            );
+
             CREATE TABLE IF NOT EXISTS system_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -1222,12 +1275,394 @@ def delete_class(class_id: int) -> None:
     with get_db() as conn:
         # remove associations then the class
         conn.execute("DELETE FROM student_classes WHERE class_id = ?", (class_id,))
+        conn.execute("DELETE FROM timetable_entries WHERE class_id = ?", (class_id,))
+        conn.execute("DELETE FROM teaching_assignments WHERE class_id = ?", (class_id,))
         conn.execute("DELETE FROM classes WHERE id = ?", (class_id,))
 
 
 def update_class(class_id: int, name: str) -> None:
     with get_db() as conn:
         conn.execute("UPDATE classes SET name = ? WHERE id = ?", (name, class_id))
+
+
+# Subjects and teaching assignment helpers
+def list_subjects() -> list[dict[str, Any]]:
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT s.id, s.name, s.code, COUNT(ta.id) AS assignment_count "
+            "FROM subjects s "
+            "LEFT JOIN teaching_assignments ta ON ta.subject_id = s.id "
+            "GROUP BY s.id, s.name, s.code "
+            "ORDER BY s.name COLLATE NOCASE"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_subject(subject_id: int) -> Optional[dict[str, Any]]:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT id, name, code FROM subjects WHERE id = ?", (subject_id,)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def create_subject(name: str, code: str = "") -> dict[str, Any]:
+    with get_db() as conn:
+        cur = conn.execute(
+            "INSERT INTO subjects (name, code) VALUES (?, ?)", (name, code)
+        )
+        subject_id = cur.lastrowid
+    return {"id": subject_id, "name": name, "code": code}
+
+
+def update_subject(subject_id: int, name: str, code: str = "") -> None:
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE subjects SET name = ?, code = ? WHERE id = ?",
+            (name, code, subject_id),
+        )
+
+
+def delete_subject(subject_id: int) -> None:
+    with get_db() as conn:
+        conn.execute(
+            "DELETE FROM timetable_entries WHERE subject_id = ?", (subject_id,)
+        )
+        conn.execute(
+            "DELETE FROM teaching_assignments WHERE subject_id = ?", (subject_id,)
+        )
+        conn.execute("DELETE FROM subjects WHERE id = ?", (subject_id,))
+
+
+def list_teaching_candidates() -> list[dict[str, Any]]:
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT id, name, department, role FROM employees "
+            "WHERE is_active = 1 AND UPPER(role) = 'TEACHER' ORDER BY name"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def _teaching_assignment_query() -> str:
+    return (
+        "SELECT ta.id, ta.class_id, ta.subject_id, ta.teacher_id, "
+        "s.name AS subject_name, s.code AS subject_code, "
+        "e.name AS teacher_name, e.department AS teacher_department "
+        "FROM teaching_assignments ta "
+        "JOIN subjects s ON s.id = ta.subject_id "
+        "JOIN employees e ON e.id = ta.teacher_id "
+    )
+
+
+def get_class_teaching_assignments(class_id: int) -> list[dict[str, Any]]:
+    with get_db() as conn:
+        rows = conn.execute(
+            _teaching_assignment_query()
+            + "WHERE ta.class_id = ? "
+            "ORDER BY s.name COLLATE NOCASE, e.name COLLATE NOCASE",
+            (class_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_teaching_assignment(assignment_id: int) -> Optional[dict[str, Any]]:
+    with get_db() as conn:
+        row = conn.execute(
+            _teaching_assignment_query() + "WHERE ta.id = ?", (assignment_id,)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def add_teaching_assignment(
+    class_id: int, subject_id: int, teacher_id: str
+) -> dict[str, Any]:
+    with get_db() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO teaching_assignments "
+            "(class_id, subject_id, teacher_id) VALUES (?, ?, ?)",
+            (class_id, subject_id, teacher_id),
+        )
+        row = conn.execute(
+            _teaching_assignment_query()
+            + "WHERE ta.class_id = ? AND ta.subject_id = ? AND ta.teacher_id = ?",
+            (class_id, subject_id, teacher_id),
+        ).fetchone()
+    return dict(row)
+
+
+def remove_teaching_assignment(assignment_id: int) -> None:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT class_id, subject_id, teacher_id FROM teaching_assignments "
+            "WHERE id = ?",
+            (assignment_id,),
+        ).fetchone()
+        if row:
+            conn.execute(
+                "DELETE FROM timetable_entries WHERE class_id = ? "
+                "AND subject_id = ? AND teacher_id = ?",
+                (row["class_id"], row["subject_id"], row["teacher_id"]),
+            )
+        conn.execute(
+            "DELETE FROM teaching_assignments WHERE id = ?", (assignment_id,)
+        )
+
+
+def list_teaching_assignments() -> list[dict[str, Any]]:
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT ta.id, ta.class_id, ta.subject_id, ta.teacher_id, "
+            "c.name AS class_name, s.name AS subject_name, "
+            "s.code AS subject_code, e.name AS teacher_name "
+            "FROM teaching_assignments ta "
+            "JOIN classes c ON c.id = ta.class_id "
+            "JOIN subjects s ON s.id = ta.subject_id "
+            "JOIN employees e ON e.id = ta.teacher_id "
+            "ORDER BY c.name, s.name COLLATE NOCASE, e.name COLLATE NOCASE"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+# Rooms, periods, and timetable helpers
+DAY_NAMES = {
+    1: "Monday",
+    2: "Tuesday",
+    3: "Wednesday",
+    4: "Thursday",
+    5: "Friday",
+    6: "Saturday",
+    7: "Sunday",
+}
+
+
+def list_rooms() -> list[dict[str, Any]]:
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT r.id, r.name, r.capacity, COUNT(te.id) AS entry_count "
+            "FROM rooms r "
+            "LEFT JOIN timetable_entries te ON te.room_id = r.id "
+            "GROUP BY r.id, r.name, r.capacity "
+            "ORDER BY r.name COLLATE NOCASE"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_room(room_id: int) -> Optional[dict[str, Any]]:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT id, name, capacity FROM rooms WHERE id = ?", (room_id,)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def create_room(name: str, capacity: Optional[int] = None) -> dict[str, Any]:
+    with get_db() as conn:
+        cur = conn.execute(
+            "INSERT INTO rooms (name, capacity) VALUES (?, ?)", (name, capacity)
+        )
+        room_id = cur.lastrowid
+    return {"id": room_id, "name": name, "capacity": capacity}
+
+
+def update_room(
+    room_id: int, name: str, capacity: Optional[int] = None
+) -> None:
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE rooms SET name = ?, capacity = ? WHERE id = ?",
+            (name, capacity, room_id),
+        )
+
+
+def delete_room(room_id: int) -> None:
+    with get_db() as conn:
+        conn.execute(
+            "DELETE FROM timetable_entries WHERE room_id = ?", (room_id,)
+        )
+        conn.execute("DELETE FROM rooms WHERE id = ?", (room_id,))
+
+
+def list_periods() -> list[dict[str, Any]]:
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT p.id, p.label, p.start_time, p.end_time, "
+            "COUNT(te.id) AS entry_count "
+            "FROM periods p "
+            "LEFT JOIN timetable_entries te ON te.period_id = p.id "
+            "GROUP BY p.id, p.label, p.start_time, p.end_time "
+            "ORDER BY p.start_time, p.end_time, p.label COLLATE NOCASE"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_period(period_id: int) -> Optional[dict[str, Any]]:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT id, label, start_time, end_time FROM periods WHERE id = ?",
+            (period_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def create_period(label: str, start_time: str, end_time: str) -> dict[str, Any]:
+    with get_db() as conn:
+        cur = conn.execute(
+            "INSERT INTO periods (label, start_time, end_time) VALUES (?, ?, ?)",
+            (label, start_time, end_time),
+        )
+        period_id = cur.lastrowid
+    return {
+        "id": period_id,
+        "label": label,
+        "start_time": start_time,
+        "end_time": end_time,
+    }
+
+
+def update_period(
+    period_id: int, label: str, start_time: str, end_time: str
+) -> None:
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE periods SET label = ?, start_time = ?, end_time = ? "
+            "WHERE id = ?",
+            (label, start_time, end_time, period_id),
+        )
+
+
+def delete_period(period_id: int) -> None:
+    with get_db() as conn:
+        conn.execute(
+            "DELETE FROM timetable_entries WHERE period_id = ?", (period_id,)
+        )
+        conn.execute("DELETE FROM periods WHERE id = ?", (period_id,))
+
+
+def _timetable_query() -> str:
+    return (
+        "SELECT te.id, te.class_id, te.subject_id, te.teacher_id, "
+        "te.room_id, te.period_id, te.day_of_week, "
+        "c.name AS class_name, s.name AS subject_name, "
+        "s.code AS subject_code, e.name AS teacher_name, "
+        "r.name AS room_name, p.label AS period_label, "
+        "p.start_time, p.end_time "
+        "FROM timetable_entries te "
+        "JOIN classes c ON c.id = te.class_id "
+        "JOIN subjects s ON s.id = te.subject_id "
+        "JOIN employees e ON e.id = te.teacher_id "
+        "JOIN rooms r ON r.id = te.room_id "
+        "JOIN periods p ON p.id = te.period_id "
+    )
+
+
+def list_timetable_entries(
+    class_id: Optional[int] = None,
+    teacher_id: Optional[str] = None,
+    room_id: Optional[int] = None,
+    day_of_week: Optional[int] = None,
+) -> list[dict[str, Any]]:
+    filters = []
+    params: list[Any] = []
+    if class_id is not None:
+        filters.append("te.class_id = ?")
+        params.append(class_id)
+    if teacher_id is not None:
+        filters.append("te.teacher_id = ?")
+        params.append(teacher_id)
+    if room_id is not None:
+        filters.append("te.room_id = ?")
+        params.append(room_id)
+    if day_of_week is not None:
+        filters.append("te.day_of_week = ?")
+        params.append(day_of_week)
+    query = _timetable_query()
+    if filters:
+        query += "WHERE " + " AND ".join(filters) + " "
+    query += "ORDER BY te.day_of_week, p.start_time, c.name COLLATE NOCASE"
+    with get_db() as conn:
+        rows = conn.execute(query, params).fetchall()
+    entries = []
+    for row in rows:
+        entry = dict(row)
+        entry["day_name"] = DAY_NAMES.get(entry["day_of_week"], "")
+        entries.append(entry)
+    return entries
+
+
+def get_timetable_entry(entry_id: int) -> Optional[dict[str, Any]]:
+    with get_db() as conn:
+        row = conn.execute(
+            _timetable_query() + "WHERE te.id = ?", (entry_id,)
+        ).fetchone()
+    if not row:
+        return None
+    entry = dict(row)
+    entry["day_name"] = DAY_NAMES.get(entry["day_of_week"], "")
+    return entry
+
+
+def find_timetable_clash(
+    class_id: int,
+    teacher_id: str,
+    room_id: int,
+    period_id: int,
+    day_of_week: int,
+    exclude_id: Optional[int] = None,
+) -> Optional[str]:
+    with get_db() as conn:
+        rows = conn.execute(
+            _timetable_query()
+            + "WHERE te.day_of_week = ? AND te.period_id = ? "
+            "AND (te.class_id = ? OR te.teacher_id = ? OR te.room_id = ?)",
+            (day_of_week, period_id, class_id, teacher_id, room_id),
+        ).fetchall()
+    for row in rows:
+        if exclude_id is not None and row["id"] == exclude_id:
+            continue
+        if row["class_id"] == class_id:
+            return (
+                f"{row['class_name']} already has {row['subject_name']} "
+                "in this period."
+            )
+        if row["teacher_id"] == teacher_id:
+            return (
+                f"{row['teacher_name']} already teaches {row['class_name']} "
+                "in this period."
+            )
+        if row["room_id"] == room_id:
+            return (
+                f"{row['room_name']} is already used by "
+                f"{row['class_name']} in this period."
+            )
+    return None
+
+
+def add_timetable_entry(
+    class_id: int,
+    subject_id: int,
+    teacher_id: str,
+    room_id: int,
+    period_id: int,
+    day_of_week: int,
+) -> dict[str, Any]:
+    with get_db() as conn:
+        cur = conn.execute(
+            "INSERT INTO timetable_entries "
+            "(class_id, subject_id, teacher_id, room_id, period_id, "
+            "day_of_week) VALUES (?, ?, ?, ?, ?, ?)",
+            (class_id, subject_id, teacher_id, room_id, period_id, day_of_week),
+        )
+        entry_id = cur.lastrowid
+    return get_timetable_entry(entry_id)
+
+
+def delete_timetable_entry(entry_id: int) -> None:
+    with get_db() as conn:
+        conn.execute("DELETE FROM timetable_entries WHERE id = ?", (entry_id,))
+
+
+def get_teacher_schedule(teacher_id: str) -> list[dict[str, Any]]:
+    return list_timetable_entries(teacher_id=teacher_id)
 
 
 # ---------------------------------------------------------------------------

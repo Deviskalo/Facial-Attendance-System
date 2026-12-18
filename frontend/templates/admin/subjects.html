@@ -1,0 +1,143 @@
+{% extends "admin/base.html" %}
+{% block title %}Subjects{% endblock %}
+{% block content %}
+<div class="topbar">
+  <h1>Subjects</h1>
+  <a class="btn secondary" href="/admin/classes">Classes</a>
+</div>
+<div class="panel">
+  <h3>Add subject</h3>
+  <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+    <input id="subject-name" placeholder="Subject name" maxlength="100" style="flex:1;min-width:200px">
+    <input id="subject-code" placeholder="Code (optional)" maxlength="20" style="width:180px">
+    <button class="btn" id="create-subject" type="button">Add subject</button>
+  </div>
+  <p class="muted">Add a subject here, then open a class to assign the subject to a teacher.</p>
+  <p id="subject-status" aria-live="polite"></p>
+</div>
+<div class="panel" style="margin-top:12px">
+  <h2>Subject list</h2>
+  <table>
+    <thead>
+      <tr><th>Subject</th><th>Code</th><th>Teaching assignments</th><th></th></tr>
+    </thead>
+    <tbody>
+      {% for subject in subjects %}
+      <tr>
+        <td id="subject-name-{{ subject.id }}">{{ subject.name }}</td>
+        <td id="subject-code-{{ subject.id }}">{{ subject.code or '' }}</td>
+        <td>{{ subject.assignment_count }}</td>
+        <td id="subject-actions-{{ subject.id }}">
+          <button class="btn secondary edit-subject" type="button" data-id="{{ subject.id }}">Edit</button>
+          <button class="btn danger delete-subject" type="button" data-id="{{ subject.id }}" data-name="{{ subject.name }}">Delete</button>
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="4" class="muted">No subjects defined yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+  const subjectStatus = document.getElementById('subject-status');
+
+  async function subjectApi(url, options) {
+    const res = await fetch(url, options);
+    let data = null;
+    try {
+      data = await res.json();
+    } catch (err) {
+      data = null;
+    }
+    if (!res.ok) throw new Error((data && data.detail) || 'Request failed.');
+    return data;
+  }
+
+  document.getElementById('create-subject').addEventListener('click', async () => {
+    const name = document.getElementById('subject-name').value.trim();
+    const code = document.getElementById('subject-code').value.trim();
+    if (!name) return alert('Enter a subject name.');
+    try {
+      await subjectApi('/api/subjects', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({name, code})
+      });
+      location.reload();
+    } catch (err) {
+      subjectStatus.textContent = 'Could not add subject: ' + err.message;
+    }
+  });
+
+  document.querySelectorAll('.delete-subject').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const name = button.dataset.name || 'this subject';
+      if (!confirm(`Delete ${name}? Teaching assignments for this subject will be removed.`)) return;
+      try {
+        await subjectApi('/api/subjects/' + button.dataset.id, {method: 'DELETE'});
+        location.reload();
+      } catch (err) {
+        subjectStatus.textContent = 'Could not delete subject: ' + err.message;
+      }
+    });
+  });
+
+  document.querySelectorAll('.edit-subject').forEach((button) => {
+    button.addEventListener('click', () => {
+      const id = button.dataset.id;
+      const nameCell = document.getElementById('subject-name-' + id);
+      const codeCell = document.getElementById('subject-code-' + id);
+      const actionsCell = document.getElementById('subject-actions-' + id);
+      if (!nameCell || !codeCell || !actionsCell) return;
+
+      const nameInput = document.createElement('input');
+      nameInput.type = 'text';
+      nameInput.maxLength = 100;
+      nameInput.value = nameCell.textContent;
+      nameInput.style.width = '100%';
+      const codeInput = document.createElement('input');
+      codeInput.type = 'text';
+      codeInput.maxLength = 20;
+      codeInput.value = codeCell.textContent;
+      codeInput.style.width = '100%';
+
+      nameCell.innerHTML = '';
+      codeCell.innerHTML = '';
+      nameCell.appendChild(nameInput);
+      codeCell.appendChild(codeInput);
+
+      const saveBtn = document.createElement('button');
+      saveBtn.className = 'btn';
+      saveBtn.type = 'button';
+      saveBtn.textContent = 'Save';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.className = 'btn secondary';
+      cancelBtn.type = 'button';
+      cancelBtn.textContent = 'Cancel';
+      actionsCell.innerHTML = '';
+      actionsCell.appendChild(saveBtn);
+      actionsCell.appendChild(document.createTextNode(' '));
+      actionsCell.appendChild(cancelBtn);
+
+      cancelBtn.addEventListener('click', () => location.reload());
+      saveBtn.addEventListener('click', async () => {
+        const name = nameInput.value.trim();
+        const code = codeInput.value.trim();
+        if (!name) return alert('Enter a subject name.');
+        try {
+          await subjectApi('/api/subjects/' + id, {
+            method: 'PATCH',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({name, code})
+          });
+          location.reload();
+        } catch (err) {
+          subjectStatus.textContent = 'Could not update subject: ' + err.message;
+        }
+      });
+    });
+  });
+</script>
+{% endblock %}

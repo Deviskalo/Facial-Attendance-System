@@ -20,6 +20,43 @@
   <button class="btn" id="save-sponsors" type="button" style="margin-top:10px">Save sponsors</button>
   <p id="sponsor-status" aria-live="polite"></p>
 </div>
+<div class="panel" style="margin-top:12px">
+  <h3>Subjects and teachers</h3>
+  <p class="muted">Assign each subject for this class to a teacher. One subject can have more than one teacher.</p>
+  <table>
+    <thead><tr><th>Subject</th><th>Code</th><th>Teacher</th><th></th></tr></thead>
+    <tbody>
+      {% for item in teaching_assignments %}
+      <tr>
+        <td>{{ item.subject_name }}</td>
+        <td>{{ item.subject_code or '' }}</td>
+        <td>{{ item.teacher_name }}{% if item.teacher_department %} · {{ item.teacher_department }}{% endif %}</td>
+        <td><button class="btn danger remove-assignment" type="button" data-id="{{ item.id }}">Remove</button></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="4" class="muted">No subject assignments for this class.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:12px">
+    <select id="assignment-subject" aria-label="Subject">
+      <option value="">Choose subject</option>
+      {% for subject in subjects %}
+      <option value="{{ subject.id }}">{{ subject.name }}{% if subject.code %} ({{ subject.code }}){% endif %}</option>
+      {% endfor %}
+    </select>
+    <select id="assignment-teacher" aria-label="Teacher">
+      <option value="">Choose teacher</option>
+      {% for teacher in teaching_candidates %}
+      <option value="{{ teacher.id }}">{{ teacher.name }}{% if teacher.department %} · {{ teacher.department }}{% endif %}</option>
+      {% endfor %}
+    </select>
+    <button class="btn" id="add-assignment" type="button">Assign subject</button>
+  </div>
+  {% if not subjects %}<p class="muted"><a href="/admin/subjects">Add subjects</a> first.</p>{% endif %}
+  {% if not teaching_candidates %}<p class="muted"><a href="/teachers/add">Enroll a teacher</a> first.</p>{% endif %}
+  <p id="assignment-status" aria-live="polite"></p>
+</div>
 <div class="panel">
   <h3>Students in this class</h3>
   <table>
@@ -49,6 +86,41 @@
 {% endblock %}
 {% block scripts %}
 <script>
+  const assignmentStatus = document.getElementById('assignment-status');
+
+  document.getElementById('add-assignment').addEventListener('click', async () => {
+    const subjectId = document.getElementById('assignment-subject').value;
+    const teacherId = document.getElementById('assignment-teacher').value;
+    if (!subjectId) return alert('Choose a subject.');
+    if (!teacherId) return alert('Choose a teacher.');
+    try {
+      const res = await fetch('/api/classes/{{ class.id }}/teaching-assignments', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({subject_id: Number(subjectId), teacher_id: teacherId})
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Could not assign subject.');
+      location.reload();
+    } catch (err) {
+      assignmentStatus.textContent = 'Could not assign subject: ' + err.message;
+    }
+  });
+
+  document.querySelectorAll('.remove-assignment').forEach((button) => {
+    button.addEventListener('click', async () => {
+      if (!confirm('Remove this subject and teacher from the class?')) return;
+      try {
+        const res = await fetch('/api/teaching-assignments/' + button.dataset.id, {method: 'DELETE'});
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Could not remove assignment.');
+        location.reload();
+      } catch (err) {
+        assignmentStatus.textContent = 'Could not remove assignment: ' + err.message;
+      }
+    });
+  });
+
   document.getElementById('save-sponsors').addEventListener('click', async () => {
     const selected = Array.from(document.getElementById('sponsor-ids').selectedOptions, (option) => option.value);
     const status = document.getElementById('sponsor-status');

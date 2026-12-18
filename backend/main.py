@@ -1861,6 +1861,371 @@ async def admin_classes(request: Request):
     return _render(request, "admin/classes.html", {"classes": classes, "active": "classes"})
 
 
+@app.get("/admin/subjects", response_class=HTMLResponse)
+async def admin_subjects(request: Request):
+    redirect = require_admin_redirect(request)
+    if redirect:
+        return redirect
+    subjects = db.list_subjects()
+    return _render(
+        request,
+        "admin/subjects.html",
+        {"subjects": subjects, "active": "subjects"},
+    )
+
+
+def _clean_subject_payload(data: Any) -> dict[str, str]:
+    if not isinstance(data, dict):
+        raise HTTPException(400, "Subject details must be a JSON object.")
+    name = str(data.get("name") or "").strip()
+    if not name:
+        raise HTTPException(400, "Subject name is required.")
+    if len(name) > 100:
+        raise HTTPException(400, "Subject name must be 100 characters or fewer.")
+    code = str(data.get("code") or "").strip()
+    if len(code) > 20:
+        raise HTTPException(400, "Subject code must be 20 characters or fewer.")
+    return {"name": name, "code": code}
+
+
+def _subject_name_exists(name: str, exclude_id: Optional[int] = None) -> bool:
+    wanted = name.casefold()
+    return any(
+        subject["name"].casefold() == wanted and subject["id"] != exclude_id
+        for subject in db.list_subjects()
+    )
+
+
+@app.get("/api/subjects")
+async def api_list_subjects(request: Request):
+    if denied := _deny_api(request):
+        return denied
+    return db.list_subjects()
+
+
+@app.post("/api/subjects")
+async def api_create_subject(request: Request):
+    if denied := _deny_api(request):
+        return denied
+    payload = await request.json()
+    cleaned = _clean_subject_payload(payload)
+    if _subject_name_exists(cleaned["name"]):
+        raise HTTPException(400, "A subject with this name already exists.")
+    return db.create_subject(cleaned["name"], cleaned["code"])
+
+
+@app.patch("/api/subjects/{subject_id}")
+async def api_update_subject(request: Request, subject_id: int):
+    if denied := _deny_api(request):
+        return denied
+    if not db.get_subject(subject_id):
+        raise HTTPException(404, "Subject not found.")
+    payload = await request.json()
+    cleaned = _clean_subject_payload(payload)
+    if _subject_name_exists(cleaned["name"], exclude_id=subject_id):
+        raise HTTPException(400, "A subject with this name already exists.")
+    db.update_subject(subject_id, cleaned["name"], cleaned["code"])
+    return db.get_subject(subject_id)
+
+
+@app.delete("/api/subjects/{subject_id}")
+async def api_delete_subject(request: Request, subject_id: int):
+    if denied := _deny_api(request):
+        return denied
+    if not db.get_subject(subject_id):
+        raise HTTPException(404, "Subject not found.")
+    db.delete_subject(subject_id)
+    return {"ok": True}
+
+
+@app.get("/admin/timetable", response_class=HTMLResponse)
+async def admin_timetable(request: Request):
+    redirect = require_admin_redirect(request)
+    if redirect:
+        return redirect
+    return _render(
+        request,
+        "admin/timetable.html",
+        {
+            "rooms": db.list_rooms(),
+            "periods": db.list_periods(),
+            "entries": db.list_timetable_entries(),
+            "assignments": db.list_teaching_assignments(),
+            "teachers": db.list_teaching_candidates(),
+            "days": db.DAY_NAMES,
+            "active": "timetable",
+        },
+    )
+
+
+def _clean_room_payload(data: Any) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise HTTPException(400, "Room details must be a JSON object.")
+    name = str(data.get("name") or "").strip()
+    if not name:
+        raise HTTPException(400, "Room name is required.")
+    if len(name) > 100:
+        raise HTTPException(400, "Room name must be 100 characters or fewer.")
+    raw_capacity = data.get("capacity")
+    capacity: Optional[int] = None
+    if raw_capacity not in (None, ""):
+        try:
+            capacity = int(raw_capacity)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(400, "Room capacity must be a whole number.") from exc
+        if capacity < 1 or capacity > 10000:
+            raise HTTPException(400, "Room capacity must be between 1 and 10000.")
+    return {"name": name, "capacity": capacity}
+
+
+def _room_name_exists(name: str, exclude_id: Optional[int] = None) -> bool:
+    wanted = name.casefold()
+    return any(
+        room["name"].casefold() == wanted and room["id"] != exclude_id
+        for room in db.list_rooms()
+    )
+
+
+@app.get("/api/rooms")
+async def api_list_rooms(request: Request):
+    if denied := _deny_api(request):
+        return denied
+    return db.list_rooms()
+
+
+@app.post("/api/rooms")
+async def api_create_room(request: Request):
+    if denied := _deny_api(request):
+        return denied
+    cleaned = _clean_room_payload(await request.json())
+    if _room_name_exists(cleaned["name"]):
+        raise HTTPException(400, "A room with this name already exists.")
+    return db.create_room(cleaned["name"], cleaned["capacity"])
+
+
+@app.patch("/api/rooms/{room_id}")
+async def api_update_room(request: Request, room_id: int):
+    if denied := _deny_api(request):
+        return denied
+    if not db.get_room(room_id):
+        raise HTTPException(404, "Room not found.")
+    cleaned = _clean_room_payload(await request.json())
+    if _room_name_exists(cleaned["name"], exclude_id=room_id):
+        raise HTTPException(400, "A room with this name already exists.")
+    db.update_room(room_id, cleaned["name"], cleaned["capacity"])
+    return db.get_room(room_id)
+
+
+@app.delete("/api/rooms/{room_id}")
+async def api_delete_room(request: Request, room_id: int):
+    if denied := _deny_api(request):
+        return denied
+    if not db.get_room(room_id):
+        raise HTTPException(404, "Room not found.")
+    db.delete_room(room_id)
+    return {"ok": True}
+
+
+_TIME_PATTERN = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+def _clean_period_payload(data: Any) -> dict[str, str]:
+    if not isinstance(data, dict):
+        raise HTTPException(400, "Period details must be a JSON object.")
+    label = str(data.get("label") or "").strip()
+    if not label:
+        raise HTTPException(400, "Period label is required.")
+    if len(label) > 50:
+        raise HTTPException(400, "Period label must be 50 characters or fewer.")
+    start_time = str(data.get("start_time") or "").strip()
+    end_time = str(data.get("end_time") or "").strip()
+    if not _TIME_PATTERN.match(start_time) or not _TIME_PATTERN.match(end_time):
+        raise HTTPException(400, "Use HH:MM times, for example 08:00.")
+    if end_time <= start_time:
+        raise HTTPException(400, "End time must be after start time.")
+    return {"label": label, "start_time": start_time, "end_time": end_time}
+
+
+def _period_label_exists(label: str, exclude_id: Optional[int] = None) -> bool:
+    wanted = label.casefold()
+    return any(
+        period["label"].casefold() == wanted and period["id"] != exclude_id
+        for period in db.list_periods()
+    )
+
+
+def _period_overlaps(
+    start_time: str, end_time: str, exclude_id: Optional[int] = None
+) -> Optional[dict[str, Any]]:
+    for period in db.list_periods():
+        if period["id"] == exclude_id:
+            continue
+        if start_time < period["end_time"] and period["start_time"] < end_time:
+            return period
+    return None
+
+
+@app.get("/api/periods")
+async def api_list_periods(request: Request):
+    if denied := _deny_api(request):
+        return denied
+    return db.list_periods()
+
+
+@app.post("/api/periods")
+async def api_create_period(request: Request):
+    if denied := _deny_api(request):
+        return denied
+    cleaned = _clean_period_payload(await request.json())
+    if _period_label_exists(cleaned["label"]):
+        raise HTTPException(400, "A period with this label already exists.")
+    conflict = _period_overlaps(
+        cleaned["start_time"], cleaned["end_time"]
+    )
+    if conflict:
+        raise HTTPException(
+            400,
+            f"This period overlaps with {conflict['label']}.",
+        )
+    return db.create_period(
+        cleaned["label"], cleaned["start_time"], cleaned["end_time"]
+    )
+
+
+@app.patch("/api/periods/{period_id}")
+async def api_update_period(request: Request, period_id: int):
+    if denied := _deny_api(request):
+        return denied
+    if not db.get_period(period_id):
+        raise HTTPException(404, "Period not found.")
+    cleaned = _clean_period_payload(await request.json())
+    if _period_label_exists(cleaned["label"], exclude_id=period_id):
+        raise HTTPException(400, "A period with this label already exists.")
+    conflict = _period_overlaps(
+        cleaned["start_time"], cleaned["end_time"], exclude_id=period_id
+    )
+    if conflict:
+        raise HTTPException(
+            400,
+            f"This period overlaps with {conflict['label']}.",
+        )
+    db.update_period(
+        period_id, cleaned["label"], cleaned["start_time"], cleaned["end_time"]
+    )
+    return db.get_period(period_id)
+
+
+@app.delete("/api/periods/{period_id}")
+async def api_delete_period(request: Request, period_id: int):
+    if denied := _deny_api(request):
+        return denied
+    if not db.get_period(period_id):
+        raise HTTPException(404, "Period not found.")
+    db.delete_period(period_id)
+    return {"ok": True}
+
+
+@app.get("/api/timetable")
+async def api_list_timetable(
+    request: Request,
+    class_id: Optional[int] = None,
+    teacher_id: Optional[str] = None,
+    room_id: Optional[int] = None,
+    day_of_week: Optional[int] = None,
+):
+    if denied := _deny_api(request):
+        return denied
+    if day_of_week is not None and day_of_week not in db.DAY_NAMES:
+        raise HTTPException(400, "Day of week must be between 1 and 7.")
+    return db.list_timetable_entries(
+        class_id=class_id,
+        teacher_id=teacher_id,
+        room_id=room_id,
+        day_of_week=day_of_week,
+    )
+
+
+@app.post("/api/timetable")
+async def api_create_timetable_entry(request: Request):
+    if denied := _deny_api(request):
+        return denied
+    payload = await request.json()
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "Lesson details must be a JSON object.")
+    try:
+        class_id = int(payload.get("class_id"))
+        subject_id = int(payload.get("subject_id"))
+        room_id = int(payload.get("room_id"))
+        period_id = int(payload.get("period_id"))
+        day_of_week = int(payload.get("day_of_week"))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            400, "Choose a class, subject, room, period, and day."
+        ) from exc
+    if not any(cls["id"] == class_id for cls in db.list_classes()):
+        raise HTTPException(400, "Choose a valid class.")
+    if not db.get_subject(subject_id):
+        raise HTTPException(400, "Choose a valid subject.")
+    teacher_id = str(payload.get("teacher_id") or "").strip()
+    teacher = db.get_employee(teacher_id) if teacher_id else None
+    if (
+        not teacher
+        or not teacher.get("is_active")
+        or str(teacher.get("role") or "").upper() != "TEACHER"
+    ):
+        raise HTTPException(400, "Choose an active teacher.")
+    if not db.get_room(room_id):
+        raise HTTPException(400, "Choose a valid room.")
+    if not db.get_period(period_id):
+        raise HTTPException(400, "Choose a valid period.")
+    if day_of_week not in db.DAY_NAMES:
+        raise HTTPException(400, "Day of week must be between 1 and 7.")
+    assigned = any(
+        item["class_id"] == class_id
+        and item["subject_id"] == subject_id
+        and item["teacher_id"] == teacher_id
+        for item in db.get_class_teaching_assignments(class_id)
+    )
+    if not assigned:
+        raise HTTPException(
+            400,
+            "Assign this teacher to the subject for this class first.",
+        )
+    clash = db.find_timetable_clash(
+        class_id, teacher_id, room_id, period_id, day_of_week
+    )
+    if clash:
+        raise HTTPException(400, clash)
+    try:
+        return db.add_timetable_entry(
+            class_id, subject_id, teacher_id, room_id, period_id, day_of_week
+        )
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(
+            400, "This lesson clashes with another lesson on the timetable."
+        ) from exc
+
+
+@app.delete("/api/timetable/{entry_id}")
+async def api_delete_timetable_entry(request: Request, entry_id: int):
+    if denied := _deny_api(request):
+        return denied
+    if not db.get_timetable_entry(entry_id):
+        raise HTTPException(404, "Timetable lesson not found.")
+    db.delete_timetable_entry(entry_id)
+    return {"ok": True}
+
+
+@app.get("/api/teachers/{teacher_id}/schedule")
+async def api_teacher_schedule(request: Request, teacher_id: str):
+    if denied := _deny_api(request):
+        return denied
+    teacher = db.get_employee(teacher_id)
+    if not teacher:
+        raise HTTPException(404, "Teacher not found.")
+    return db.get_teacher_schedule(teacher_id)
+
+
 @app.post("/api/classes")
 async def api_create_class(request: Request):
     if denied := _deny_api(request):
@@ -2025,9 +2390,64 @@ async def admin_class_detail(request: Request, class_id: int):
             'sponsors': sponsors,
             'sponsor_candidates': sponsor_candidates,
             'sponsor_ids': sponsor_ids,
+            'teaching_assignments': db.get_class_teaching_assignments(class_id),
+            'subjects': db.list_subjects(),
+            'teaching_candidates': db.list_teaching_candidates(),
             'active': 'classes',
         },
     )
+
+
+@app.get("/api/classes/{class_id}/teaching-assignments")
+async def api_class_teaching_assignments(request: Request, class_id: int):
+    if denied := _deny_api(request):
+        return denied
+    if not any(cls["id"] == class_id for cls in db.list_classes()):
+        raise HTTPException(404, "Class not found.")
+    return db.get_class_teaching_assignments(class_id)
+
+
+@app.post("/api/classes/{class_id}/teaching-assignments")
+async def api_add_teaching_assignment(request: Request, class_id: int):
+    if denied := _deny_api(request):
+        return denied
+    if not any(cls["id"] == class_id for cls in db.list_classes()):
+        raise HTTPException(404, "Class not found.")
+    payload = await request.json()
+    try:
+        subject_id = int(payload.get("subject_id"))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(400, "Choose a subject.") from exc
+    if not db.get_subject(subject_id):
+        raise HTTPException(400, "Choose a valid subject.")
+    teacher_id = str(payload.get("teacher_id") or "").strip()
+    teacher = db.get_employee(teacher_id) if teacher_id else None
+    if (
+        not teacher
+        or not teacher.get("is_active")
+        or str(teacher.get("role") or "").upper() != "TEACHER"
+    ):
+        raise HTTPException(400, "Choose an active teacher.")
+    existing = db.get_class_teaching_assignments(class_id)
+    if any(
+        item["subject_id"] == subject_id and item["teacher_id"] == teacher_id
+        for item in existing
+    ):
+        raise HTTPException(
+            400,
+            "This teacher is already assigned to this subject for this class.",
+        )
+    return db.add_teaching_assignment(class_id, subject_id, teacher_id)
+
+
+@app.delete("/api/teaching-assignments/{assignment_id}")
+async def api_remove_teaching_assignment(request: Request, assignment_id: int):
+    if denied := _deny_api(request):
+        return denied
+    if not db.get_teaching_assignment(assignment_id):
+        raise HTTPException(404, "Teaching assignment not found.")
+    db.remove_teaching_assignment(assignment_id)
+    return {"ok": True}
 
 
 @app.put('/api/classes/{class_id}/sponsors')

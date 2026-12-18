@@ -1,0 +1,282 @@
+{% extends "admin/base.html" %}
+{% block title %}Timetable{% endblock %}
+{% block content %}
+<div class="topbar">
+  <h1>Timetable</h1>
+  <a class="btn secondary" href="/admin/classes">Classes</a>
+</div>
+
+<div class="panel">
+  <h3>Rooms</h3>
+  <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+    <input id="room-name" placeholder="Room name" maxlength="100" style="flex:1;min-width:180px">
+    <input id="room-capacity" placeholder="Capacity (optional)" type="number" min="1" max="10000" style="width:180px">
+    <button class="btn" id="create-room" type="button">Add room</button>
+  </div>
+  <p id="room-status" aria-live="polite"></p>
+  <table>
+    <thead><tr><th>Room</th><th>Capacity</th><th>Lessons</th><th></th></tr></thead>
+    <tbody>
+      {% for room in rooms %}
+      <tr>
+        <td>{{ room.name }}</td>
+        <td>{{ room.capacity if room.capacity is not none else '' }}</td>
+        <td>{{ room.entry_count }}</td>
+        <td><button class="btn danger delete-room" type="button" data-id="{{ room.id }}" data-name="{{ room.name }}">Delete</button></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="4" class="muted">No rooms defined yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="panel" style="margin-top:12px">
+  <h3>Periods</h3>
+  <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+    <input id="period-label" placeholder="Period label" maxlength="50" style="flex:1;min-width:150px">
+    <input id="period-start" type="time" aria-label="Start time">
+    <input id="period-end" type="time" aria-label="End time">
+    <button class="btn" id="create-period" type="button">Add period</button>
+  </div>
+  <p id="period-status" aria-live="polite"></p>
+  <table>
+    <thead><tr><th>Period</th><th>Start</th><th>End</th><th>Lessons</th><th></th></tr></thead>
+    <tbody>
+      {% for period in periods %}
+      <tr>
+        <td>{{ period.label }}</td>
+        <td>{{ period.start_time }}</td>
+        <td>{{ period.end_time }}</td>
+        <td>{{ period.entry_count }}</td>
+        <td><button class="btn danger delete-period" type="button" data-id="{{ period.id }}" data-name="{{ period.label }}">Delete</button></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5" class="muted">No periods defined yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="panel" style="margin-top:12px">
+  <h3>Lessons</h3>
+  <p class="muted">Choose a teaching assignment, a room, a period, and a day. A teacher, room, or class cannot have two lessons in the same period.</p>
+  <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+    <select id="lesson-assignment" aria-label="Teaching assignment" style="min-width:240px">
+      <option value="">Choose class, subject, teacher</option>
+      {% for item in assignments %}
+      <option value="{{ item.id }}">{{ item.class_name }} · {{ item.subject_name }} · {{ item.teacher_name }}</option>
+      {% endfor %}
+    </select>
+    <select id="lesson-room" aria-label="Room">
+      <option value="">Choose room</option>
+      {% for room in rooms %}
+      <option value="{{ room.id }}">{{ room.name }}</option>
+      {% endfor %}
+    </select>
+    <select id="lesson-period" aria-label="Period">
+      <option value="">Choose period</option>
+      {% for period in periods %}
+      <option value="{{ period.id }}">{{ period.label }} ({{ period.start_time }}–{{ period.end_time }})</option>
+      {% endfor %}
+    </select>
+    <select id="lesson-day" aria-label="Day">
+      <option value="">Choose day</option>
+      {% for number, name in days.items() %}
+      <option value="{{ number }}">{{ name }}</option>
+      {% endfor %}
+    </select>
+    <button class="btn" id="add-lesson" type="button">Add lesson</button>
+  </div>
+  {% if not assignments %}<p class="muted">Add a <a href="/admin/classes">teaching assignment</a> first.</p>{% endif %}
+  <p id="lesson-status" aria-live="polite"></p>
+  <table>
+    <thead><tr><th>Day</th><th>Period</th><th>Time</th><th>Class</th><th>Subject</th><th>Teacher</th><th>Room</th><th></th></tr></thead>
+    <tbody>
+      {% for entry in entries %}
+      <tr>
+        <td>{{ entry.day_name }}</td>
+        <td>{{ entry.period_label }}</td>
+        <td>{{ entry.start_time }}–{{ entry.end_time }}</td>
+        <td>{{ entry.class_name }}</td>
+        <td>{{ entry.subject_name }}{% if entry.subject_code %} ({{ entry.subject_code }}){% endif %}</td>
+        <td>{{ entry.teacher_name }}</td>
+        <td>{{ entry.room_name }}</td>
+        <td><button class="btn danger remove-lesson" type="button" data-id="{{ entry.id }}">Remove</button></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="8" class="muted">No lessons on the timetable yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="panel" style="margin-top:12px">
+  <h3>Teacher schedule</h3>
+  <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+    <select id="schedule-teacher" aria-label="Teacher">
+      <option value="">Choose teacher</option>
+      {% for teacher in teachers %}
+      <option value="{{ teacher.id }}">{{ teacher.name }}{% if teacher.department %} · {{ teacher.department }}{% endif %}</option>
+      {% endfor %}
+    </select>
+    <button class="btn secondary" id="show-schedule" type="button">Show schedule</button>
+  </div>
+  <p id="schedule-status" aria-live="polite"></p>
+  <div id="schedule-result"></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+  async function timetableApi(url, options) {
+    const res = await fetch(url, options);
+    let data = null;
+    try {
+      data = await res.json();
+    } catch (err) {
+      data = null;
+    }
+    if (!res.ok) throw new Error((data && data.detail) || 'Request failed.');
+    return data;
+  }
+
+  function jsonOptions(method, body) {
+    return {
+      method,
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body)
+    };
+  }
+
+  document.getElementById('create-room').addEventListener('click', async () => {
+    const name = document.getElementById('room-name').value.trim();
+    const capacity = document.getElementById('room-capacity').value.trim();
+    const status = document.getElementById('room-status');
+    if (!name) return alert('Enter a room name.');
+    try {
+      await timetableApi('/api/rooms', jsonOptions('POST', {name, capacity: capacity || null}));
+      location.reload();
+    } catch (err) {
+      status.textContent = 'Could not add room: ' + err.message;
+    }
+  });
+
+  document.querySelectorAll('.delete-room').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const name = button.dataset.name || 'this room';
+      if (!confirm(`Delete ${name}? Lessons in this room will be removed.`)) return;
+      try {
+        await timetableApi('/api/rooms/' + button.dataset.id, {method: 'DELETE'});
+        location.reload();
+      } catch (err) {
+        document.getElementById('room-status').textContent = 'Could not delete room: ' + err.message;
+      }
+    });
+  });
+
+  document.getElementById('create-period').addEventListener('click', async () => {
+    const label = document.getElementById('period-label').value.trim();
+    const start_time = document.getElementById('period-start').value;
+    const end_time = document.getElementById('period-end').value;
+    const status = document.getElementById('period-status');
+    if (!label) return alert('Enter a period label.');
+    if (!start_time || !end_time) return alert('Choose a start time and an end time.');
+    try {
+      await timetableApi('/api/periods', jsonOptions('POST', {label, start_time, end_time}));
+      location.reload();
+    } catch (err) {
+      status.textContent = 'Could not add period: ' + err.message;
+    }
+  });
+
+  document.querySelectorAll('.delete-period').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const name = button.dataset.name || 'this period';
+      if (!confirm(`Delete ${name}? Lessons in this period will be removed.`)) return;
+      try {
+        await timetableApi('/api/periods/' + button.dataset.id, {method: 'DELETE'});
+        location.reload();
+      } catch (err) {
+        document.getElementById('period-status').textContent = 'Could not delete period: ' + err.message;
+      }
+    });
+  });
+
+  const assignments = {{ assignments | tojson }};
+
+  document.getElementById('add-lesson').addEventListener('click', async () => {
+    const assignmentId = Number(document.getElementById('lesson-assignment').value);
+    const roomId = Number(document.getElementById('lesson-room').value);
+    const periodId = Number(document.getElementById('lesson-period').value);
+    const day = Number(document.getElementById('lesson-day').value);
+    const status = document.getElementById('lesson-status');
+    const assignment = assignments.find((item) => item.id === assignmentId);
+    if (!assignmentId || !assignment) return alert('Choose a teaching assignment.');
+    if (!roomId) return alert('Choose a room.');
+    if (!periodId) return alert('Choose a period.');
+    if (!day) return alert('Choose a day.');
+    try {
+      await timetableApi('/api/timetable', jsonOptions('POST', {
+        class_id: assignment.class_id,
+        subject_id: assignment.subject_id,
+        teacher_id: assignment.teacher_id,
+        room_id: roomId,
+        period_id: periodId,
+        day_of_week: day
+      }));
+      location.reload();
+    } catch (err) {
+      status.textContent = 'Could not add lesson: ' + err.message;
+    }
+  });
+
+  document.querySelectorAll('.remove-lesson').forEach((button) => {
+    button.addEventListener('click', async () => {
+      if (!confirm('Remove this lesson from the timetable?')) return;
+      try {
+        await timetableApi('/api/timetable/' + button.dataset.id, {method: 'DELETE'});
+        location.reload();
+      } catch (err) {
+        document.getElementById('lesson-status').textContent = 'Could not remove lesson: ' + err.message;
+      }
+    });
+  });
+
+  function escapeHtml(value) {
+    return String(value)
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;');
+  }
+
+  document.getElementById('show-schedule').addEventListener('click', async () => {
+    const teacherId = document.getElementById('schedule-teacher').value;
+    const status = document.getElementById('schedule-status');
+    const result = document.getElementById('schedule-result');
+    if (!teacherId) return alert('Choose a teacher.');
+    try {
+      const entries = await timetableApi('/api/teachers/' + encodeURIComponent(teacherId) + '/schedule');
+      if (!entries.length) {
+        result.innerHTML = '<p class="muted">No lessons for this teacher.</p>';
+        return;
+      }
+      let html = '<table><thead><tr><th>Day</th><th>Period</th><th>Time</th><th>Class</th><th>Subject</th><th>Room</th></tr></thead><tbody>';
+      html += entries.map((entry) =>
+        '<tr>' +
+        '<td>' + escapeHtml(entry.day_name) + '</td>' +
+        '<td>' + escapeHtml(entry.period_label) + '</td>' +
+        '<td>' + escapeHtml(entry.start_time + '–' + entry.end_time) + '</td>' +
+        '<td>' + escapeHtml(entry.class_name) + '</td>' +
+        '<td>' + escapeHtml(entry.subject_name) + '</td>' +
+        '<td>' + escapeHtml(entry.room_name) + '</td>' +
+        '</tr>'
+      ).join('');
+      html += '</tbody></table>';
+      result.innerHTML = html;
+    } catch (err) {
+      status.textContent = 'Could not load schedule: ' + err.message;
+    }
+  });
+</script>
+{% endblock %}
