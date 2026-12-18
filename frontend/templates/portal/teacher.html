@@ -1,0 +1,42 @@
+{% extends "portal/base.html" %}
+{% block title %}Teacher portal{% endblock %}
+{% block content %}
+<h2>Teacher portal: {{ teacher.name }}</h2>
+<h3>Classes</h3>
+<ul>
+  {% for c in classes %}
+  <li>{{ c.name }} ({{ c.grade or '' }})</li>
+  {% else %}<li class="muted">No classes assigned.</li>{% endfor %}
+</ul>
+<h3>Teaching assignments</h3>
+<ul>
+  {% for a in assignments %}
+  <li>{{ a.subject_name }} · {{ a.class_name }}{% if a.period_name %} · {{ a.period_name }}{% endif %}</li>
+  {% else %}<li class="muted">No teaching assignments.</li>{% endfor %}
+</ul>
+<h3>Schedule</h3>
+<table>
+  <thead><tr><th>Day</th><th>Period</th><th>Time</th><th>Class</th><th>Subject</th><th>Room</th></tr></thead>
+  <tbody>
+    {% for s in schedule %}
+    <tr>
+      <td>{{ days[s.day_of_week - 1] if s.day_of_week >= 1 else s.day_of_week }}</td>
+      <td>{{ s.period_name }}</td>
+      <td>{{ s.start_time }} - {{ s.end_time }}</td>
+      <td>{{ s.class_name }}</td>
+      <td>{{ s.subject_name }}</td>
+      <td>{{ s.room_name or '' }}</td>
+    </tr>
+    {% else %}<tr><td colspan="6" class="muted">No schedule.</td></tr>{% endfor %}
+  </tbody>
+</table>
+<h3>Students per class</h3>
+{% for c in classes %}
+  <h4>{{ c.name }}</h4>
+  <ul>
+    {% for s in class_students.get(c.id, []) %}
+    <li>{{ s.name }} ({{ s.id }})</li>
+    {% else %}<li class="muted">No students.</li>{% endfor %}
+  </ul>
+{% endfor %}
+{% endblock %}

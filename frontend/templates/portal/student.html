@@ -1,0 +1,37 @@
+{% extends "portal/base.html" %}
+{% block title %}Student portal{% endblock %}
+{% block content %}
+<h2>Student portal: {{ student.name }}</h2>
+
+<h3>Assignments</h3>
+<ul>
+  {% for a in assignments %}
+  <li><strong>{{ a.title }}</strong> · {{ a.subject_name or '' }} · due {{ a.due_date or 'no date' }}
+    {% if a.submission_status %} · status: {{ a.submission_status }}{% if a.grade %} · grade: {{ a.grade }}{% endif %}{% endif %}
+  </li>
+  {% else %}<li class="muted">No assignments.</li>{% endfor %}
+</ul>
+
+<h3>Learning materials</h3>
+<ul>
+  {% for m in materials %}
+  <li><a href="/api/materials/{{ m.id }}/download">{{ m.title }}</a> ({{ m.original_filename }})</li>
+  {% else %}<li class="muted">No materials.</li>{% endfor %}
+</ul>
+
+<h3>Report card</h3>
+<table>
+  <thead><tr><th>Subject</th><th>Exam</th><th>Date</th><th>Score</th><th>Max</th></tr></thead>
+  <tbody>
+    {% for r in report %}
+    <tr>
+      <td>{{ r.subject_name or '' }}</td>
+      <td>{{ r.title }}</td>
+      <td>{{ r.exam_date or '' }}</td>
+      <td>{{ r.score if r.score is not none else '' }}</td>
+      <td>{{ r.max_score }}</td>
+    </tr>
+    {% else %}<tr><td colspan="5" class="muted">No exam scores.</td></tr>{% endfor %}
+  </tbody>
+</table>
+{% endblock %}

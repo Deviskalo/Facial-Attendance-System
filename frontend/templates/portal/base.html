@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{% block title %}Portal{% endblock %} · Attendance</title>
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+  <header class="topbar" style="padding:12px 16px">
+    <h1 style="margin:0;font-size:18px">Self-service portal</h1>
+    <a class="btn secondary" href="/portal/logout">Log out</a>
+  </header>
+  <main id="main-content" class="panel" style="margin:16px">
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

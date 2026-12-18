@@ -2695,6 +2695,130 @@ async def mobile_api_download_material(request: Request, material_id: int):
     return FileResponse(path, filename=material['original_filename'])
 
 
+def get_portal_session(request: Request) -> Optional[dict[str, Any]]:
+    uid = request.session.get('portal_mobile_user_id')
+    if not uid:
+        return None
+    user = db.get_mobile_user(uid)
+    if not user or not user.get('is_active'):
+        return None
+    return user
+
+
+def require_portal_redirect(request: Request) -> Optional[RedirectResponse]:
+    if not get_portal_session(request):
+        return RedirectResponse('/portal/login', status_code=302)
+    return None
+
+
+@app.get('/portal/login', response_class=HTMLResponse)
+async def portal_login(request: Request):
+    if get_portal_session(request):
+        return RedirectResponse('/portal', status_code=302)
+    return _render(request, 'portal/login.html', {'error': None})
+
+
+@app.post('/portal/login', response_class=HTMLResponse)
+async def portal_login_post(request: Request, username: str = Form(...), password: str = Form(...)):
+    user = await asyncio.to_thread(authenticate_mobile_user, username.strip(), password)
+    if not user:
+        return _render(request, 'portal/login.html', {'error': 'Invalid username or password.'})
+    linked = user.get('linked_employee_id')
+    if not linked:
+        return _render(request, 'portal/login.html', {'error': 'No linked employee account.'})
+    employee = await asyncio.to_thread(db.get_employee, linked)
+    if not employee:
+        return _render(request, 'portal/login.html', {'error': 'Linked employee not found.'})
+    request.session['portal_mobile_user_id'] = user['id']
+    return RedirectResponse('/portal', status_code=302)
+
+
+@app.get('/portal/logout')
+async def portal_logout(request: Request):
+    request.session.pop('portal_mobile_user_id', None)
+    return RedirectResponse('/portal/login', status_code=302)
+
+
+@app.get('/portal', response_class=HTMLResponse)
+async def portal_home(request: Request):
+    redirect = require_portal_redirect(request)
+    if redirect:
+        return redirect
+    user = get_portal_session(request)
+    linked = user.get('linked_employee_id')
+    employee = await asyncio.to_thread(db.get_employee, linked)
+    role = str((employee or {}).get('role') or '').upper()
+    if role == 'TEACHER':
+        return RedirectResponse('/portal/teacher', status_code=302)
+    if role == 'STUDENT':
+        return RedirectResponse('/portal/student', status_code=302)
+    return _render(request, 'portal/base.html', {})
+
+
+@app.get('/portal/teacher', response_class=HTMLResponse)
+async def portal_teacher(request: Request):
+    redirect = require_portal_redirect(request)
+    if redirect:
+        return redirect
+    user = get_portal_session(request)
+    linked = user.get('linked_employee_id')
+    teacher = await asyncio.to_thread(db.get_employee, linked)
+    if not teacher or str(teacher.get('role') or '').upper() != 'TEACHER':
+        return RedirectResponse('/portal', status_code=302)
+    sponsored = await asyncio.to_thread(db.get_teacher_classes, linked)
+    teaching_classes = await asyncio.to_thread(db.get_teacher_teaching_classes, linked)
+    seen = set()
+    classes = []
+    for cls in sponsored + teaching_classes:
+        if cls['id'] in seen:
+            continue
+        seen.add(cls['id'])
+        classes.append(cls)
+    assignments = [
+        a for a in await asyncio.to_thread(db.list_teaching_assignments)
+        if a['teacher_id'] == linked
+    ]
+    schedule = await asyncio.to_thread(db.get_teacher_schedule, linked)
+    class_students = {cls['id']: await asyncio.to_thread(db.get_students_in_class, cls['id']) for cls in classes}
+    return _render(
+        request,
+        'portal/teacher.html',
+        {
+            'teacher': teacher,
+            'classes': classes,
+            'assignments': assignments,
+            'schedule': schedule,
+            'class_students': class_students,
+            'days': db.DAY_NAMES,
+        },
+    )
+
+
+@app.get('/portal/student', response_class=HTMLResponse)
+async def portal_student(request: Request):
+    redirect = require_portal_redirect(request)
+    if redirect:
+        return redirect
+    user = get_portal_session(request)
+    linked = user.get('linked_employee_id')
+    student = await asyncio.to_thread(db.get_employee, linked)
+    if not student or str(student.get('role') or '').upper() != 'STUDENT':
+        return RedirectResponse('/portal', status_code=302)
+    assignments = await asyncio.to_thread(db.get_student_assignments, linked)
+    materials = await asyncio.to_thread(db.get_student_materials, linked)
+    report = await asyncio.to_thread(db.get_student_report_card, linked)
+    return _render(
+        request,
+        'portal/student.html',
+        {
+            'student': student,
+            'assignments': assignments,
+            'materials': materials,
+            'report': report,
+        },
+    )
+
+
 def _clean_room_payload(data: Any) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise HTTPException(400, "Room details must be a JSON object.")
