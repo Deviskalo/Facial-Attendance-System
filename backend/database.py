@@ -149,6 +149,8 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS kiosk_settings (
                 kiosk_id INTEGER PRIMARY KEY,
                 camera_device TEXT,
+                camera_source TEXT,
+                camera_url TEXT,
                 camera_resolution TEXT DEFAULT '640x480',
                 camera_fps INTEGER DEFAULT 30,
                 audio_enabled INTEGER NOT NULL DEFAULT 0,
@@ -215,6 +217,33 @@ def init_db() -> None:
                 "(camera_fps IS NOT NULL AND camera_fps != 30) OR "
                 "(audio_enabled IS NOT NULL AND audio_enabled != 0) OR "
                 "(welcome_message IS NOT NULL AND TRIM(welcome_message) != '')"
+            )
+
+        # Migration: add per-kiosk camera source and URL. Move old URL values
+        # that were stored in camera_device into the network URL fields.
+        if (
+            "camera_source" not in kiosk_settings_columns
+            or "camera_url" not in kiosk_settings_columns
+        ):
+            if "camera_source" not in kiosk_settings_columns:
+                conn.execute(
+                    "ALTER TABLE kiosk_settings ADD COLUMN camera_source TEXT"
+                )
+            if "camera_url" not in kiosk_settings_columns:
+                conn.execute(
+                    "ALTER TABLE kiosk_settings ADD COLUMN camera_url TEXT"
+                )
+            conn.execute(
+                "UPDATE kiosk_settings SET camera_source = 'url', "
+                "camera_url = TRIM(camera_device), camera_device = NULL "
+                "WHERE camera_device IS NOT NULL AND ("
+                "LOWER(TRIM(camera_device)) LIKE 'http://%' OR "
+                "LOWER(TRIM(camera_device)) LIKE 'https://%')"
+            )
+            conn.execute(
+                "UPDATE kiosk_settings SET camera_source = 'device' "
+                "WHERE camera_source IS NULL AND camera_device IS NOT NULL "
+                "AND TRIM(camera_device) != ''"
             )
 
         # Migration: link a mobile account to a teacher, staff, or employee
@@ -1362,6 +1391,8 @@ def upsert_kiosk_settings(kiosk_id: int, **fields: Any) -> None:
     """Create or update kiosk-specific settings."""
     allowed = {
         "camera_device",
+        "camera_source",
+        "camera_url",
         "camera_resolution",
         "camera_fps",
         "audio_enabled",

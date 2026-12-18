@@ -357,6 +357,25 @@ def _clean_kiosk_settings_payload(data: Any) -> dict[str, Any]:
         if len(device) > 200:
             raise HTTPException(400, "Camera device must be 200 characters or fewer.")
         cleaned["camera_device"] = device or None
+    if "camera_source" in data:
+        source = str(data.get("camera_source") or "").strip().lower()
+        if source not in {"", "device", "url"}:
+            raise HTTPException(
+                400,
+                "Choose the system camera setting, a device camera, or a network camera URL.",
+            )
+        cleaned["camera_source"] = source or None
+    if "camera_url" in data:
+        url = str(data.get("camera_url") or "").strip()
+        if len(url) > 500:
+            raise HTTPException(400, "Camera URL must be 500 characters or fewer.")
+        cleaned["camera_url"] = _normalize_camera_url(url) or None
+    if (
+        cleaned.get("camera_source") == "url"
+        and "camera_url" in cleaned
+        and not cleaned.get("camera_url")
+    ):
+        raise HTTPException(400, "Enter the network camera URL for this kiosk.")
     if "camera_resolution" in data:
         resolution = str(data.get("camera_resolution") or "640x480").strip()
         if resolution not in {"640x480", "1280x720", "1920x1080"}:
@@ -417,8 +436,15 @@ def _kiosk_camera_settings(kiosk_id: Optional[int] = None) -> dict[str, Any]:
     else:
         kiosk_settings = {}
     if kiosk_settings.get("is_configured"):
-        if kiosk_settings.get("camera_device"):
-            merged["camera_device_id"] = kiosk_settings["camera_device"]
+        kiosk_source = str(kiosk_settings.get("camera_source") or "").strip().lower()
+        if kiosk_source == "device":
+            merged["camera_source"] = "device"
+            if kiosk_settings.get("camera_device"):
+                merged["camera_device_id"] = kiosk_settings["camera_device"]
+        elif kiosk_source == "url":
+            merged["camera_source"] = "url"
+            if kiosk_settings.get("camera_url"):
+                merged["camera_url"] = kiosk_settings["camera_url"]
         if kiosk_settings.get("camera_resolution"):
             merged["camera_resolution"] = kiosk_settings["camera_resolution"]
         if kiosk_settings.get("camera_fps") is not None:
@@ -1205,6 +1231,11 @@ async def api_update_kiosk_settings(
         raise HTTPException(404, "Kiosk not found.")
     payload = await request.json()
     cleaned = _clean_kiosk_settings_payload(payload)
+    existing = get_kiosk_settings(kiosk_id) or {}
+    effective_source = cleaned.get("camera_source", existing.get("camera_source"))
+    effective_url = cleaned.get("camera_url", existing.get("camera_url"))
+    if effective_source == "url" and not effective_url:
+        raise HTTPException(400, "Enter the network camera URL for this kiosk.")
     upsert_kiosk_settings(kiosk_id, is_configured=1, **cleaned)
     return get_kiosk_settings(kiosk_id) or {}
 

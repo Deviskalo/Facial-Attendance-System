@@ -17,9 +17,20 @@
   <p class="muted" role="alert">{{ error }}</p>
   {% endif %}
   <form id="kiosk-settings-form" action="/admin/kiosks/{{ kiosk.id }}/settings" method="post">
+    <label for="camera_source">Camera source for this kiosk</label>
+    <select id="camera_source" name="camera_source">
+      {% set source = settings.camera_source or '' %}
+      <option value="" {{ 'selected' if source == '' else '' }}>Use system camera setting</option>
+      <option value="device" {{ 'selected' if source == 'device' else '' }}>Built-in, USB, or Bluetooth camera</option>
+      <option value="url" {{ 'selected' if source == 'url' else '' }}>Network camera URL</option>
+    </select>
+    <p class="muted">Choose "Use system camera setting" to follow Camera and system settings. Other choices apply only to this kiosk.</p>
+    <label for="camera_url">Network camera URL for this kiosk</label>
+    <input id="camera_url" name="camera_url" type="text" inputmode="url" maxlength="500" value="{{ settings.camera_url or '' }}" placeholder="http://192.168.1.50:8080/video">
+    <p class="muted">Used when the kiosk camera source is Network camera URL. You can enter only the IP address and port; the app will try /video.</p>
     <label for="camera_device">Camera device</label>
-    <input id="camera_device" name="camera_device" type="text" maxlength="200" value="{{ settings.camera_device or '' }}" placeholder="Device id or leave blank for default">
-    <p class="muted">Leave blank to use the system camera choice. To use a network camera URL, open Camera and system settings.</p>
+    <input id="camera_device" name="camera_device" type="text" maxlength="200" value="{{ settings.camera_device or '' }}" placeholder="Device id or leave blank for system default">
+    <p class="muted">Used when the kiosk camera source is Built-in, USB, or Bluetooth camera. Leave blank to use the system camera device.</p>
     <label for="camera_resolution">Camera resolution</label>
     <select id="camera_resolution" name="camera_resolution">
       {% set res = settings.camera_resolution or '1280x720' %}
