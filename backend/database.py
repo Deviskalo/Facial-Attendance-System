@@ -117,6 +117,34 @@ def init_db() -> None:
             CREATE UNIQUE INDEX IF NOT EXISTS idx_class_attendance_unique
                 ON class_attendance(class_id, student_id, attendance_date, COALESCE(period_id, 0));
 
+            CREATE TABLE IF NOT EXISTS assignments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                class_id INTEGER,
+                subject_id INTEGER,
+                teacher_id TEXT,
+                due_date TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(class_id) REFERENCES classes(id) ON DELETE CASCADE,
+                FOREIGN KEY(subject_id) REFERENCES subjects(id) ON DELETE SET NULL,
+                FOREIGN KEY(teacher_id) REFERENCES employees(id) ON DELETE SET NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS assignment_submissions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                assignment_id INTEGER NOT NULL,
+                student_id TEXT NOT NULL,
+                submitted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                content TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'submitted',
+                grade TEXT,
+                feedback TEXT NOT NULL DEFAULT '',
+                UNIQUE(assignment_id, student_id),
+                FOREIGN KEY(assignment_id) REFERENCES assignments(id) ON DELETE CASCADE,
+                FOREIGN KEY(student_id) REFERENCES employees(id) ON DELETE CASCADE
+            );
+
             CREATE TABLE IF NOT EXISTS class_teachers (
                 teacher_id TEXT NOT NULL,
                 class_id INTEGER NOT NULL,
@@ -1786,6 +1814,168 @@ def get_teacher_schedule(teacher_id: str) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 # Kiosk management (multi-kiosk support)
 # ---------------------------------------------------------------------------
+
+# Assignments and homework helpers
+def create_assignment(
+    title: str,
+    description: str = "",
+    class_id: Optional[int] = None,
+    subject_id: Optional[int] = None,
+    teacher_id: Optional[str] = None,
+    due_date: Optional[str] = None,
+) -> dict[str, Any]:
+    with get_db() as conn:
+        cur = conn.execute(
+            "INSERT INTO assignments (title, description, class_id, subject_id, teacher_id, due_date) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (title, description, class_id, subject_id, teacher_id, due_date),
+        )
+        aid = cur.lastrowid
+    return get_assignment(aid)  # type: ignore[return-value]
+
+
+def get_assignment(assignment_id: int) -> Optional[dict[str, Any]]:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT a.*, c.name AS class_name, s.name AS subject_name, "
+            "s.code AS subject_code, e.name AS teacher_name "
+            "FROM assignments a "
+            "LEFT JOIN classes c ON c.id = a.class_id "
+            "LEFT JOIN subjects s ON s.id = a.subject_id "
+            "LEFT JOIN employees e ON e.id = a.teacher_id "
+            "WHERE a.id = ?",
+            (assignment_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def list_assignments(
+    class_id: Optional[int] = None,
+    teacher_id: Optional[str] = None,
+    subject_id: Optional[int] = None,
+) -> list[dict[str, Any]]:
+    sql = (
+        "SELECT a.*, c.name AS class_name, s.name AS subject_name, "
+        "s.code AS subject_code, e.name AS teacher_name "
+        "FROM assignments a "
+        "LEFT JOIN classes c ON c.id = a.class_id "
+        "LEFT JOIN subjects s ON s.id = a.subject_id "
+        "LEFT JOIN employees e ON e.id = a.teacher_id "
+        "WHERE 1=1"
+    )
+    params: list[Any] = []
+    if class_id is not None:
+        sql += " AND a.class_id = ?"
+        params.append(class_id)
+    if teacher_id is not None:
+        sql += " AND a.teacher_id = ?"
+        params.append(teacher_id)
+    if subject_id is not None:
+        sql += " AND a.subject_id = ?"
+        params.append(subject_id)
+    sql += " ORDER BY a.due_date IS NULL, a.due_date, a.created_at DESC"
+    with get_db() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [dict(row) for row in rows]
+
+
+def update_assignment(assignment_id: int, **fields: Any) -> None:
+    allowed = {"title", "description", "class_id", "subject_id", "teacher_id", "due_date"}
+    changes = {k: v for k, v in fields.items() if k in allowed}
+    if not changes:
+        return
+    parts = [f"{k} = ?" for k in changes]
+    values = list(changes.values()) + [assignment_id]
+    with get_db() as conn:
+        conn.execute(
+            f"UPDATE assignments SET {', '.join(parts)} WHERE id = ?", values
+        )
+
+
+def delete_assignment(assignment_id: int) -> None:
+    with get_db() as conn:
+        conn.execute("DELETE FROM assignment_submissions WHERE assignment_id = ?", (assignment_id,))
+        conn.execute("DELETE FROM assignments WHERE id = ?", (assignment_id,))
+
+
+def get_student_assignments(student_id: str) -> list[dict[str, Any]]:
+    # Assignments for classes the student belongs to.
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT a.*, c.name AS class_name, s.name AS subject_name, "
+            "s.code AS subject_code, e.name AS teacher_name, "
+            "sub.id AS submission_id, sub.status AS submission_status, "
+            "sub.submitted_at, sub.grade, sub.feedback "
+            "FROM assignments a "
+            "LEFT JOIN student_classes sc ON sc.class_id = a.class_id "
+            "LEFT JOIN classes c ON c.id = a.class_id "
+            "LEFT JOIN subjects s ON s.id = a.subject_id "
+            "LEFT JOIN employees e ON e.id = a.teacher_id "
+            "LEFT JOIN assignment_submissions sub "
+            "  ON sub.assignment_id = a.id AND sub.student_id = ? "
+            "WHERE a.class_id IS NULL OR sc.student_id = ? "
+            "ORDER BY a.due_date IS NULL, a.due_date, a.created_at DESC",
+            (student_id, student_id),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def list_submissions(assignment_id: int) -> list[dict[str, Any]]:
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT sub.*, e.name AS student_name "
+            "FROM assignment_submissions sub "
+            "JOIN employees e ON e.id = sub.student_id "
+            "WHERE sub.assignment_id = ? ORDER BY e.name",
+            (assignment_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def submit_assignment(
+    assignment_id: int, student_id: str, content: str = ""
+) -> dict[str, Any]:
+    with get_db() as conn:
+        existing = conn.execute(
+            "SELECT id FROM assignment_submissions WHERE assignment_id = ? AND student_id = ?",
+            (assignment_id, student_id),
+        ).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE assignment_submissions SET content = ?, submitted_at = CURRENT_TIMESTAMP, status = 'submitted' "
+                "WHERE id = ?",
+                (content, existing["id"]),
+            )
+            sid = existing["id"]
+        else:
+            cur = conn.execute(
+                "INSERT INTO assignment_submissions (assignment_id, student_id, content) VALUES (?, ?, ?)",
+                (assignment_id, student_id, content),
+            )
+            sid = cur.lastrowid
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT sub.*, e.name AS student_name FROM assignment_submissions sub "
+            "JOIN employees e ON e.id = sub.student_id WHERE sub.id = ?",
+            (sid,),
+        ).fetchone()
+    return dict(row) if row else {"id": sid}
+
+
+def grade_submission(
+    submission_id: int, grade: Optional[str] = None, feedback: str = "", status: str = "graded"
+) -> None:
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE assignment_submissions SET grade = ?, feedback = ?, status = ? WHERE id = ?",
+            (grade, feedback, status, submission_id),
+        )
+
+
+def delete_submissions_for_assignment(assignment_id: int) -> None:
+    with get_db() as conn:
+        conn.execute("DELETE FROM assignment_submissions WHERE assignment_id = ?", (assignment_id,))
+
 
 def create_kiosk(
     name: str,

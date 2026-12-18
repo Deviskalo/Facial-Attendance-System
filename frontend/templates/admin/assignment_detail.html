@@ -1,0 +1,79 @@
+{% extends "admin/base.html" %}
+{% block title %}Assignment: {{ assignment.title }}{% endblock %}
+{% block content %}
+<div class="topbar">
+  <h1>{{ assignment.title }}</h1>
+  <a class="btn" href="/admin/assignments">Back to assignments</a>
+</div>
+
+<div class="panel">
+  <p>{{ assignment.description or 'No description.' }}</p>
+  <p class="muted">
+    Class: {{ assignment.class_name or 'All' }} ·
+    Subject: {{ assignment.subject_name or 'None' }} ·
+    Teacher: {{ assignment.teacher_name or 'None' }} ·
+    Due: {{ assignment.due_date or 'No due date' }}
+  </p>
+</div>
+
+<div class="panel" style="margin-top:12px">
+  <h3>Submissions</h3>
+  <table>
+    <thead><tr><th>Student</th><th>Status</th><th>Submitted</th><th>Grade</th><th>Feedback</th></tr></thead>
+    <tbody>
+      {% for s in submissions %}
+      <tr>
+        <td>{{ s.student_name }}</td>
+        <td>{{ s.status }}</td>
+        <td>{{ s.submitted_at }}</td>
+        <td>{{ s.grade or '' }}</td>
+        <td>{{ s.feedback or '' }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5" class="muted">No submissions yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="panel" style="margin-top:12px">
+  <h3>Grade a submission</h3>
+  <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+    <select id="grade-student">
+      <option value="">Choose student</option>
+      {% for s in students %}
+      <option value="{{ s.id }}" {% if not s.submitted %}disabled{% endif %}>{{ s.name }}{% if not s.submitted %} (not submitted){% endif %}</option>
+      {% endfor %}
+    </select>
+    <input id="grade-value" placeholder="Grade" style="width:120px">
+    <input id="grade-feedback" placeholder="Feedback" style="flex:1;min-width:180px">
+    <button class="btn" id="save-grade" type="button">Save grade</button>
+  </div>
+  <p id="grade-status" aria-live="polite"></p>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+  document.getElementById('save-grade').addEventListener('click', async () => {
+    const studentId = document.getElementById('grade-student').value;
+    const status = document.getElementById('grade-status');
+    if (!studentId) return alert('Choose a student.');
+    try {
+      const res = await fetch('/api/assignments/{{ assignment.id }}/grade', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          student_id: studentId,
+          grade: document.getElementById('grade-value').value.trim() || null,
+          feedback: document.getElementById('grade-feedback').value.trim()
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Could not save grade.');
+      location.reload();
+    } catch (err) {
+      status.textContent = 'Could not save grade: ' + err.message;
+    }
+  });
+</script>
+{% endblock %}

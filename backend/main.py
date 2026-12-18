@@ -1958,6 +1958,282 @@ async def admin_timetable(request: Request):
     )
 
 
+@app.get('/admin/assignments', response_class=HTMLResponse)
+async def admin_assignments(request: Request):
+    redirect = require_admin_redirect(request)
+    if redirect:
+        return redirect
+    class_id = request.query_params.get('class_id')
+    class_id_int = int(class_id) if class_id else None
+    assignments = db.list_assignments(class_id=class_id_int)
+    return _render(
+        request,
+        'admin/assignments.html',
+        {
+            'assignments': assignments,
+            'classes': db.list_classes(),
+            'subjects': db.list_subjects(),
+            'teachers': db.list_teaching_candidates(),
+            'active': 'assignments',
+            'selected_class': class_id_int,
+        },
+    )
+
+
+@app.get('/admin/assignments/{assignment_id}', response_class=HTMLResponse)
+async def admin_assignment_detail(request: Request, assignment_id: int):
+    redirect = require_admin_redirect(request)
+    if redirect:
+        return redirect
+    assignment = db.get_assignment(assignment_id)
+    if not assignment:
+        raise HTTPException(404, 'Assignment not found')
+    submissions = db.list_submissions(assignment_id)
+    # students in the class for quick grading view
+    students = db.get_students_in_class(assignment['class_id']) if assignment.get('class_id') else []
+    submitted_ids = {s['student_id'] for s in submissions}
+    for s in students:
+        s['submitted'] = s['id'] in submitted_ids
+    return _render(
+        request,
+        'admin/assignment_detail.html',
+        {
+            'assignment': assignment,
+            'submissions': submissions,
+            'students': students,
+            'active': 'assignments',
+        },
+    )
+
+
+# Assignment APIs
+@app.get('/api/assignments')
+async def api_list_assignments(
+    request: Request,
+    class_id: Optional[int] = None,
+    teacher_id: Optional[str] = None,
+):
+    if denied := _deny_api(request):
+        return denied
+    return db.list_assignments(class_id=class_id, teacher_id=teacher_id)
+
+
+@app.post('/api/assignments')
+async def api_create_assignment(request: Request):
+    if denied := _deny_api(request):
+        return denied
+    payload = await request.json()
+    if not isinstance(payload, dict):
+        raise HTTPException(400, 'Assignment details must be a JSON object.')
+    title = str(payload.get('title') or '').strip()
+    if not title:
+        raise HTTPException(400, 'Assignment title is required.')
+    if len(title) > 200:
+        raise HTTPException(400, 'Assignment title must be 200 characters or fewer.')
+    description = str(payload.get('description') or '').strip()
+    class_id = payload.get('class_id')
+    if class_id is not None and class_id != '':
+        try:
+            class_id = int(class_id)
+        except (TypeError, ValueError):
+            raise HTTPException(400, 'Choose a valid class.')
+        if not any(c['id'] == class_id for c in db.list_classes()):
+            raise HTTPException(400, 'Choose a valid class.')
+    else:
+        class_id = None
+    subject_id = payload.get('subject_id')
+    if subject_id is not None and subject_id != '':
+        try:
+            subject_id = int(subject_id)
+        except (TypeError, ValueError):
+            raise HTTPException(400, 'Choose a valid subject.')
+        if not db.get_subject(subject_id):
+            raise HTTPException(400, 'Choose a valid subject.')
+    else:
+        subject_id = None
+    teacher_id = str(payload.get('teacher_id') or '').strip() or None
+    if teacher_id is not None:
+        teacher = db.get_employee(teacher_id)
+        if not teacher or str(teacher.get('role') or '').upper() != 'TEACHER':
+            raise HTTPException(400, 'Choose a valid teacher.')
+    due_date = str(payload.get('due_date') or '').strip() or None
+    if due_date:
+        try:
+            datetime.strptime(due_date, '%Y-%m-%d')
+        except ValueError:
+            raise HTTPException(400, 'Due date must use YYYY-MM-DD format.')
+    created = db.create_assignment(
+        title=title,
+        description=description,
+        class_id=class_id,
+        subject_id=subject_id,
+        teacher_id=teacher_id,
+        due_date=due_date,
+    )
+    return created
+
+
+@app.get('/api/assignments/{assignment_id}')
+async def api_get_assignment(request: Request, assignment_id: int):
+    if denied := _deny_api(request):
+        return denied
+    assignment = db.get_assignment(assignment_id)
+    if not assignment:
+        raise HTTPException(404, 'Assignment not found.')
+    return assignment
+
+
+@app.patch('/api/assignments/{assignment_id}')
+async def api_update_assignment(request: Request, assignment_id: int):
+    if denied := _deny_api(request):
+        return denied
+    assignment = db.get_assignment(assignment_id)
+    if not assignment:
+        raise HTTPException(404, 'Assignment not found.')
+    payload = await request.json()
+    if not isinstance(payload, dict):
+        raise HTTPException(400, 'Assignment details must be a JSON object.')
+    fields = {}
+    if 'title' in payload:
+        title = str(payload.get('title') or '').strip()
+        if not title:
+            raise HTTPException(400, 'Assignment title is required.')
+        fields['title'] = title
+    if 'description' in payload:
+        fields['description'] = str(payload.get('description') or '').strip()
+    if 'class_id' in payload:
+        cid = payload.get('class_id')
+        if cid is None or cid == '':
+            fields['class_id'] = None
+        else:
+            try:
+                cid = int(cid)
+            except (TypeError, ValueError):
+                raise HTTPException(400, 'Choose a valid class.')
+            if not any(c['id'] == cid for c in db.list_classes()):
+                raise HTTPException(400, 'Choose a valid class.')
+            fields['class_id'] = cid
+    if 'subject_id' in payload:
+        sid = payload.get('subject_id')
+        if sid is None or sid == '':
+            fields['subject_id'] = None
+        else:
+            try:
+                sid = int(sid)
+            except (TypeError, ValueError):
+                raise HTTPException(400, 'Choose a valid subject.')
+            if not db.get_subject(sid):
+                raise HTTPException(400, 'Choose a valid subject.')
+            fields['subject_id'] = sid
+    if 'teacher_id' in payload:
+        tid = str(payload.get('teacher_id') or '').strip() or None
+        if tid is not None:
+            teacher = db.get_employee(tid)
+            if not teacher or str(teacher.get('role') or '').upper() != 'TEACHER':
+                raise HTTPException(400, 'Choose a valid teacher.')
+        fields['teacher_id'] = tid
+    if 'due_date' in payload:
+        dd = str(payload.get('due_date') or '').strip() or None
+        if dd:
+            try:
+                datetime.strptime(dd, '%Y-%m-%d')
+            except ValueError:
+                raise HTTPException(400, 'Due date must use YYYY-MM-DD format.')
+        fields['due_date'] = dd
+    db.update_assignment(assignment_id, **fields)
+    return db.get_assignment(assignment_id)
+
+
+@app.delete('/api/assignments/{assignment_id}')
+async def api_delete_assignment(request: Request, assignment_id: int):
+    if denied := _deny_api(request):
+        return denied
+    if not db.get_assignment(assignment_id):
+        raise HTTPException(404, 'Assignment not found.')
+    db.delete_assignment(assignment_id)
+    return {'ok': True}
+
+
+@app.get('/api/assignments/{assignment_id}/submissions')
+async def api_list_submissions(request: Request, assignment_id: int):
+    if denied := _deny_api(request):
+        return denied
+    if not db.get_assignment(assignment_id):
+        raise HTTPException(404, 'Assignment not found.')
+    return db.list_submissions(assignment_id)
+
+
+@app.post('/api/assignments/{assignment_id}/grade')
+async def api_grade_submission(request: Request, assignment_id: int):
+    if denied := _deny_api(request):
+        return denied
+    payload = await request.json()
+    if not isinstance(payload, dict):
+        raise HTTPException(400, 'Grade details must be a JSON object.')
+    student_id = str(payload.get('student_id') or '').strip()
+    if not student_id:
+        raise HTTPException(400, 'Choose a student.')
+    subs = db.list_submissions(assignment_id)
+    sub = next((s for s in subs if s['student_id'] == student_id), None)
+    if not sub:
+        raise HTTPException(404, 'Submission not found.')
+    grade = payload.get('grade')
+    grade = str(grade).strip() if grade is not None else None
+    feedback = str(payload.get('feedback') or '').strip()
+    status = str(payload.get('status') or 'graded').strip()
+    db.grade_submission(sub['id'], grade=grade, feedback=feedback, status=status)
+    return {'ok': True}
+
+
+# Mobile assignment endpoints
+@app.get('/api/v1/mobile/assignments')
+async def mobile_api_assignments(request: Request):
+    require_secure_mobile_transport(request)
+    user, _ = authenticate_bearer_token(request)
+    linked = user.get('linked_employee_id')
+    if not linked:
+        return {'items': []}
+    role = str(user.get('role') or '').upper()
+    if role == 'STUDENT':
+        items = await asyncio.to_thread(db.get_student_assignments, linked)
+    else:
+        # teachers/admins see assignments they created or for their classes
+        items = await asyncio.to_thread(db.list_assignments, teacher_id=linked)
+    out = []
+    for a in items:
+        out.append({
+            'id': a['id'],
+            'title': a['title'],
+            'description': a['description'],
+            'class_id': a['class_id'],
+            'class_name': a.get('class_name'),
+            'subject_name': a.get('subject_name'),
+            'due_date': a['due_date'],
+            'submission_status': a.get('submission_status'),
+            'submitted_at': a.get('submitted_at'),
+            'grade': a.get('grade'),
+        })
+    return {'items': out}
+
+
+@app.post('/api/v1/mobile/assignments/{assignment_id}/submit')
+async def mobile_api_submit_assignment(request: Request, assignment_id: int):
+    require_secure_mobile_transport(request)
+    user, _ = authenticate_bearer_token(request)
+    linked = user.get('linked_employee_id')
+    if not linked:
+        raise HTTPException(400, 'No linked employee.')
+    assignment = await asyncio.to_thread(db.get_assignment, assignment_id)
+    if not assignment:
+        raise HTTPException(404, 'Assignment not found.')
+    payload = await request.json()
+    if not isinstance(payload, dict):
+        raise HTTPException(400, 'Submission details must be a JSON object.')
+    content = str(payload.get('content') or '').strip()
+    result = await asyncio.to_thread(db.submit_assignment, assignment_id, linked, content)
+    return {'ok': True, 'submission': result}
+
+
 def _clean_room_payload(data: Any) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise HTTPException(400, "Room details must be a JSON object.")

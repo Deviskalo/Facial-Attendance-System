@@ -1,0 +1,101 @@
+{% extends "admin/base.html" %}
+{% block title %}Assignments{% endblock %}
+{% block content %}
+<div class="topbar">
+  <h1>Assignments</h1>
+</div>
+
+<div class="panel">
+  <h3>Create assignment</h3>
+  <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+    <input id="assignment-title" placeholder="Title" style="flex:1;min-width:200px">
+    <select id="assignment-class">
+      <option value="">Whole school (no class)</option>
+      {% for c in classes %}
+      <option value="{{ c.id }}" {% if selected_class == c.id %}selected{% endif %}>{{ c.name }}</option>
+      {% endfor %}
+    </select>
+    <select id="assignment-subject">
+      <option value="">No subject</option>
+      {% for s in subjects %}
+      <option value="{{ s.id }}">{{ s.name }}</option>
+      {% endfor %}
+    </select>
+    <select id="assignment-teacher">
+      <option value="">No teacher</option>
+      {% for t in teachers %}
+      <option value="{{ t.id }}">{{ t.name }}</option>
+      {% endfor %}
+    </select>
+    <input id="assignment-due" type="date" aria-label="Due date">
+  </div>
+  <textarea id="assignment-description" placeholder="Description" rows="3" style="width:100%;margin-top:8px"></textarea>
+  <button class="btn" id="create-assignment" type="button" style="margin-top:8px">Create</button>
+  <p id="assignment-status" aria-live="polite"></p>
+</div>
+
+<div class="panel" style="margin-top:12px">
+  <table>
+    <thead><tr><th>Title</th><th>Class</th><th>Subject</th><th>Teacher</th><th>Due</th><th></th></tr></thead>
+    <tbody>
+      {% for a in assignments %}
+      <tr>
+        <td><a href="/admin/assignments/{{ a.id }}">{{ a.title }}</a></td>
+        <td>{{ a.class_name or 'All' }}</td>
+        <td>{{ a.subject_name or '' }}</td>
+        <td>{{ a.teacher_name or '' }}</td>
+        <td>{{ a.due_date or '' }}</td>
+        <td><button class="btn danger delete-assignment" type="button" data-id="{{ a.id }}">Delete</button></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="6" class="muted">No assignments yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+  document.getElementById('create-assignment').addEventListener('click', async () => {
+    const title = document.getElementById('assignment-title').value.trim();
+    const status = document.getElementById('assignment-status');
+    if (!title) return alert('Enter a title.');
+    const cls = document.getElementById('assignment-class').value;
+    const subj = document.getElementById('assignment-subject').value;
+    const teacher = document.getElementById('assignment-teacher').value;
+    const due = document.getElementById('assignment-due').value;
+    try {
+      const res = await fetch('/api/assignments', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          title,
+          description: document.getElementById('assignment-description').value.trim(),
+          class_id: cls || null,
+          subject_id: subj || null,
+          teacher_id: teacher || null,
+          due_date: due || null
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Could not create assignment.');
+      location.reload();
+    } catch (err) {
+      status.textContent = 'Could not create assignment: ' + err.message;
+    }
+  });
+
+  document.querySelectorAll('.delete-assignment').forEach((button) => {
+    button.addEventListener('click', async () => {
+      if (!confirm('Delete this assignment and its submissions?')) return;
+      try {
+        const res = await fetch('/api/assignments/' + button.dataset.id, {method: 'DELETE'});
+        if (!res.ok) throw new Error('Could not delete.');
+        location.reload();
+      } catch (err) {
+        alert(err.message);
+      }
+    });
+  });
+</script>
+{% endblock %}
