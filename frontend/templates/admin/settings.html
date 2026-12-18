@@ -67,6 +67,32 @@
     <p id="calib-result" class="muted"></p>
   </div>
 </div>
+<div class="panel" style="margin-top:16px">
+  <h2>Local backup status</h2>
+  <p class="muted">Folder: {{ backup_status.directory }}</p>
+  {% if backup_status.last_backup %}
+  <p class="muted">Last backup: {{ backup_status.last_backup }} ({{ backup_status.last_backup_file }}). {{ backup_status.archive_count }} archive(s) in this folder.</p>
+  {% else %}
+  <p class="muted">No local backup has been created yet.</p>
+  {% endif %}
+  {% if backup_status.recent_backups %}
+  <table>
+    <thead>
+      <tr><th>Backup file</th><th>Saved</th><th>Size</th></tr>
+    </thead>
+    <tbody>
+      {% for item in backup_status.recent_backups %}
+      <tr>
+        <td>{{ item.name }}</td>
+        <td>{{ item.saved_at }}</td>
+        <td>{{ item.size }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  <p class="muted">A safety backup made before a restore is saved in the same folder.</p>
+</div>
 <form id="restore-backup-form" class="panel" style="margin-top:16px">
   <h2>Verify or restore a local backup</h2>
   <p class="muted">Verify checks a backup ZIP file without changing current data. Restoring replaces current attendance records, employees, face images, and embeddings. A safety backup of the current data will be saved first.</p>
@@ -81,5 +107,5 @@
 </form>
 {% endblock %}
 {% block scripts %}
-<script src="/static/js/SettingsForm.js?v=backup-verify-1"></script>
+<script src="/static/js/SettingsForm.js?v=backup-status-1"></script>
 {% endblock %}

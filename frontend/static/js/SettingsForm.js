@@ -20,6 +20,16 @@
   let previewRun = 0;
   let previewEl = video;
 
+  try {
+    const savedRestoreStatus = window.sessionStorage.getItem("backup-restore-status");
+    if (savedRestoreStatus && restoreStatusEl) {
+      restoreStatusEl.textContent = savedRestoreStatus;
+      window.sessionStorage.removeItem("backup-restore-status");
+    }
+  } catch (err) {
+    // Session storage may be blocked by the browser.
+  }
+
   slider.addEventListener("input", () => {
     sliderVal.textContent = Number(slider.value).toFixed(2);
   });
@@ -143,7 +153,12 @@
         return;
       }
       restoreStatusEl.textContent =
-        `Restore complete. Safety backup saved as ${result.safety_backup}. Reloading settings...`;
+        `Restore complete. Safety backup saved to ${result.safety_backup_path || result.safety_backup}. Reloading settings...`;
+      try {
+        window.sessionStorage.setItem("backup-restore-status", restoreStatusEl.textContent);
+      } catch (err) {
+        // Session storage may be blocked by the browser.
+      }
       window.setTimeout(() => window.location.reload(), 1200);
     } catch (err) {
       restoreStatusEl.textContent = "Restore request failed: " + err.message;

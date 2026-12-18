@@ -351,14 +351,44 @@ def latest_backup(directory: str | Path | None = None) -> Path | None:
     return max(archives, key=lambda path: path.stat().st_mtime)
 
 
-def backup_status(directory: str | Path | None = None) -> dict[str, str | None]:
-    backup = latest_backup(directory)
-    return {
-        "directory": str(resolve_backup_directory(directory)),
-        "last_backup": datetime.fromtimestamp(backup.stat().st_mtime).isoformat(
-            sep=" ", timespec="seconds"
+def _format_size(size: int) -> str:
+    units = ("B", "KB", "MB", "GB")
+    value = float(size)
+    for unit in units:
+        if value < 1024 or unit == units[-1]:
+            if unit == "B":
+                return f"{int(value)} B"
+            return f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{size} B"
+
+
+def backup_status(directory: str | Path | None = None) -> dict[str, Any]:
+    backup_dir = resolve_backup_directory(directory)
+    archives: list[Path] = []
+    if backup_dir.exists():
+        archives = sorted(
+            backup_dir.glob("attendance-backup-*.zip"),
+            key=lambda path: path.stat().st_mtime,
+            reverse=True,
         )
-        if backup
-        else None,
-        "last_backup_file": backup.name if backup else None,
+    recent_backups = []
+    for path in archives[:10]:
+        stat = path.stat()
+        recent_backups.append(
+            {
+                "name": path.name,
+                "saved_at": datetime.fromtimestamp(stat.st_mtime).isoformat(
+                    sep=" ", timespec="seconds"
+                ),
+                "size": _format_size(stat.st_size),
+            }
+        )
+    latest = recent_backups[0] if recent_backups else None
+    return {
+        "directory": str(backup_dir),
+        "last_backup": latest["saved_at"] if latest else None,
+        "last_backup_file": latest["name"] if latest else None,
+        "archive_count": len(archives),
+        "recent_backups": recent_backups,
     }

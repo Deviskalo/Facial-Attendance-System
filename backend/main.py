@@ -1615,7 +1615,17 @@ async def admin_settings(request: Request):
     if redirect:
         return redirect
     settings = _public_settings()
-    return _render(request, "admin/settings.html", {"active": "settings", "settings": settings})
+    return _render(
+        request,
+        "admin/settings.html",
+        {
+            "active": "settings",
+            "settings": settings,
+            "backup_status": backups.backup_status(
+                settings.get("backup_directory")
+            ),
+        },
+    )
 
 
 @app.get("/admin/mobile-users", response_class=HTMLResponse)
@@ -2416,6 +2426,7 @@ async def api_restore_backup(request: Request, file: UploadFile = File(...)):
         "ok": True,
         "message": "Backup restored successfully.",
         "safety_backup": safety_backup.name,
+        "safety_backup_path": str(safety_backup),
     }
 
 

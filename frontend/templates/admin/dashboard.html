@@ -25,7 +25,7 @@
   <p class="muted">Folder: {{ backup_status.directory }}</p>
   <p class="muted">
     {% if backup_status.last_backup %}
-    Last backup: {{ backup_status.last_backup }} ({{ backup_status.last_backup_file }})
+    Last backup: {{ backup_status.last_backup }} ({{ backup_status.last_backup_file }}) · {{ backup_status.archive_count }} archive(s) in folder
     {% else %}
     No local backup has been created yet.
     {% endif %}

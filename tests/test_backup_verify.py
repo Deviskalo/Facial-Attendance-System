@@ -2,9 +2,11 @@
 
 import io
 import json
+import os
 import sqlite3
 import sys
 import zipfile
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -121,6 +123,40 @@ def test_verify_backup_rejects_bad_archives(backup_env):
         )
 
     assert current_db.read_bytes() == before
+
+
+def test_backup_status_lists_recent_archives_with_times_and_sizes(tmp_path):
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    older = backup_dir / "attendance-backup-20260101-010000-000000.zip"
+    newer = backup_dir / "attendance-backup-20260102-020000-000000.zip"
+    older.write_bytes(b"a" * 1024)
+    newer.write_bytes(b"b" * 2048)
+    os.utime(older, (1767225600, 1767225600))
+    os.utime(newer, (1767312000, 1767312000))
+
+    status = backups.backup_status(backup_dir)
+
+    assert status["directory"] == str(backup_dir.resolve())
+    assert status["archive_count"] == 2
+    assert status["last_backup_file"] == newer.name
+    assert [item["name"] for item in status["recent_backups"]] == [
+        newer.name,
+        older.name,
+    ]
+    assert status["recent_backups"][0]["size"] == "2.0 KB"
+    assert status["last_backup"] == datetime.fromtimestamp(1767312000).isoformat(
+        sep=" ", timespec="seconds"
+    )
+
+
+def test_backup_status_for_missing_folder(tmp_path):
+    status = backups.backup_status(tmp_path / "missing")
+
+    assert status["last_backup"] is None
+    assert status["last_backup_file"] is None
+    assert status["archive_count"] == 0
+    assert status["recent_backups"] == []
 
 
 def test_verify_backup_rejects_database_missing_required_tables(backup_env, tmp_path):
