@@ -153,6 +153,7 @@ def init_db() -> None:
                 camera_fps INTEGER DEFAULT 30,
                 audio_enabled INTEGER NOT NULL DEFAULT 0,
                 welcome_message TEXT,
+                is_configured INTEGER NOT NULL DEFAULT 0,
                 FOREIGN KEY (kiosk_id) REFERENCES kiosks(id) ON DELETE CASCADE
             );
 
@@ -196,6 +197,25 @@ def init_db() -> None:
         }
         if "token_hash" not in kiosk_columns:
             conn.execute("ALTER TABLE kiosks ADD COLUMN token_hash TEXT")
+
+        # Migration: track whether an admin has saved kiosk settings.
+        kiosk_settings_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(kiosk_settings)").fetchall()
+        }
+        if "is_configured" not in kiosk_settings_columns:
+            conn.execute(
+                "ALTER TABLE kiosk_settings "
+                "ADD COLUMN is_configured INTEGER NOT NULL DEFAULT 0"
+            )
+            conn.execute(
+                "UPDATE kiosk_settings SET is_configured = 1 WHERE "
+                "(camera_device IS NOT NULL AND TRIM(camera_device) != '') OR "
+                "(camera_resolution IS NOT NULL AND camera_resolution != '640x480') OR "
+                "(camera_fps IS NOT NULL AND camera_fps != 30) OR "
+                "(audio_enabled IS NOT NULL AND audio_enabled != 0) OR "
+                "(welcome_message IS NOT NULL AND TRIM(welcome_message) != '')"
+            )
 
         # Migration: link a mobile account to a teacher, staff, or employee
         mobile_columns = {
@@ -1300,6 +1320,7 @@ def upsert_kiosk_settings(kiosk_id: int, **fields: Any) -> None:
         "camera_fps",
         "audio_enabled",
         "welcome_message",
+        "is_configured",
     }
     changes = {key: value for key, value in fields.items() if key in allowed}
     if not changes:

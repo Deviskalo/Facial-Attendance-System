@@ -386,6 +386,20 @@ def _clean_kiosk_settings_payload(data: Any) -> dict[str, Any]:
     return cleaned
 
 
+def _normalize_camera_url(url: str) -> str:
+    url = url.strip()
+    if not url:
+        return ""
+    if "://" not in url:
+        url = "http://" + url
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise HTTPException(
+            400, "Camera URL must be a valid http:// or https:// address."
+        )
+    return url
+
+
 def _kiosk_camera_settings(kiosk_id: Optional[int] = None) -> dict[str, Any]:
     settings = db.get_all_settings()
     merged: dict[str, Any] = {
@@ -400,6 +414,9 @@ def _kiosk_camera_settings(kiosk_id: Optional[int] = None) -> dict[str, Any]:
     }
     if kiosk_id is not None:
         kiosk_settings = get_kiosk_settings(kiosk_id) or {}
+    else:
+        kiosk_settings = {}
+    if kiosk_settings.get("is_configured"):
         if kiosk_settings.get("camera_device"):
             merged["camera_device_id"] = kiosk_settings["camera_device"]
         if kiosk_settings.get("camera_resolution"):
@@ -1188,7 +1205,7 @@ async def api_update_kiosk_settings(
         raise HTTPException(404, "Kiosk not found.")
     payload = await request.json()
     cleaned = _clean_kiosk_settings_payload(payload)
-    upsert_kiosk_settings(kiosk_id, **cleaned)
+    upsert_kiosk_settings(kiosk_id, is_configured=1, **cleaned)
     return get_kiosk_settings(kiosk_id) or {}
 
 
@@ -1784,7 +1801,7 @@ async def admin_kiosk_settings_post(request: Request, kiosk_id: int):
             },
             status_code=exc.status_code,
         )
-    upsert_kiosk_settings(kiosk_id, **cleaned)
+    upsert_kiosk_settings(kiosk_id, is_configured=1, **cleaned)
     return RedirectResponse(
         f"/admin/kiosks/{kiosk_id}/settings?saved=1", status_code=303
     )
@@ -2252,11 +2269,7 @@ async def api_save_settings(request: Request):
         url = updates["camera_url"].strip()
         if len(url) > 500:
             raise HTTPException(400, "Camera URL must be 500 characters or fewer.")
-        if url:
-            parsed = urlparse(url)
-            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-                raise HTTPException(400, "Camera URL must start with http:// or https://.")
-        updates["camera_url"] = url
+        updates["camera_url"] = _normalize_camera_url(url)
     effective_source = updates.get(
         "camera_source", db.get_setting("camera_source") or "device"
     )

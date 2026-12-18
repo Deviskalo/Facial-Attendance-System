@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Attendance Kiosk</title>
-  <link rel="stylesheet" href="/static/css/app.css?v=kiosk-overlay-dom">
+  <link rel="stylesheet" href="/static/css/app.css?v=kiosk-network-image-2">
 </head>
 <body class="kiosk-body">
   <div class="kiosk-shell">
@@ -25,6 +25,7 @@
     </header>
     <div class="stage">
       <video id="kiosk-video" playsinline autoplay muted></video>
+      <img id="kiosk-network-image" alt="" hidden>
       <canvas id="kiosk-canvas"></canvas>
       <div id="kiosk-overlays" class="face-overlays" aria-hidden="true"></div>
       <div id="kiosk-toast" class="toast"></div>
@@ -75,6 +76,6 @@
     })();
   </script>
   <script>window.kioskCameraSettings = {{ (camera_settings if camera_settings is defined else {})|tojson }};</script>
-  <script src="/static/js/KioskStream.js?v=kiosk-camera-settings"></script>
+  <script src="/static/js/KioskStream.js?v=kiosk-network-image-2"></script>
 </body>
 </html>

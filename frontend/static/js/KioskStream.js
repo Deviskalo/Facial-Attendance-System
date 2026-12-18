@@ -1,5 +1,6 @@
 (function () {
   const video = document.getElementById("kiosk-video");
+  const networkImage = document.getElementById("kiosk-network-image");
   const canvas = document.getElementById("kiosk-canvas");
   const overlaysEl = document.getElementById("kiosk-overlays");
   const toastEl = document.getElementById("kiosk-toast");
@@ -19,6 +20,7 @@
   let lastOverlay = { faces: [], frame_size: [1280, 720] };
   let reconnectTimer = null;
   let captureBlocked = false;
+  let streamSource = video;
 
   function setStatus(element, state, message) {
     element.className = "status-item " + state;
@@ -111,15 +113,24 @@
     return "#eab308";
   }
 
+  function streamSize() {
+    if (streamSource === networkImage) {
+      return {
+        width: networkImage.naturalWidth || 1280,
+        height: networkImage.naturalHeight || 720,
+      };
+    }
+    return { width: video.videoWidth || 1280, height: video.videoHeight || 720 };
+  }
+
   function draw() {
-    const vw = video.videoWidth || 1280;
-    const vh = video.videoHeight || 720;
-    if (canvas.width !== vw) canvas.width = vw;
-    if (canvas.height !== vh) canvas.height = vh;
+    const size = streamSize();
+    if (canvas.width !== size.width) canvas.width = size.width;
+    if (canvas.height !== size.height) canvas.height = size.height;
     ctx.save();
     ctx.translate(canvas.width, 0);
     ctx.scale(-1, 1);
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    ctx.drawImage(streamSource, 0, 0, canvas.width, canvas.height);
     ctx.restore();
     updateOverlays();
   }
@@ -195,26 +206,154 @@
     });
   }
 
-  async function startNetworkCamera() {
-    const url = String(cameraSettings.camera_url || "").trim();
-    if (!url) throw new Error("No network camera URL is set.");
-    video.crossOrigin = "anonymous";
-    video.src = url;
-    try {
-      await video.play().catch(() => {});
-      await waitForVideo(10000);
-      setStatus(cameraStatusEl, "ready", "Network camera ready");
-    } catch (err) {
-      video.removeAttribute("crossorigin");
-      video.src = url;
-      await video.play().catch(() => {});
-      await waitForVideo(10000);
-      captureBlocked = true;
-      setStatus(cameraStatusEl, "warning", "Network camera ready · frame capture needs CORS");
-    }
-    video.addEventListener("error", () => {
-      setStatus(cameraStatusEl, "error", "Network camera disconnected");
+  function waitForImage(timeoutMs) {
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const timer = setTimeout(() => {
+        finish();
+        reject(new Error("Camera took too long to start."));
+      }, timeoutMs);
+      const poll = setInterval(() => {
+        if (networkImage.naturalWidth > 0) {
+          finish();
+          resolve();
+        }
+      }, 100);
+      function onLoad() {
+        if (networkImage.naturalWidth > 0) {
+          finish();
+          resolve();
+        }
+      }
+      function onError() {
+        finish();
+        reject(new Error("Could not load the camera stream."));
+      }
+      function finish() {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        clearInterval(poll);
+        networkImage.removeEventListener("load", onLoad);
+        networkImage.removeEventListener("error", onError);
+      }
+      if (networkImage.naturalWidth > 0) {
+        finish();
+        resolve();
+        return;
+      }
+      networkImage.addEventListener("load", onLoad);
+      networkImage.addEventListener("error", onError);
     });
+  }
+
+  function networkCameraCandidates(rawUrl) {
+    let value = String(rawUrl || "").trim();
+    if (!value) return [];
+    if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(value)) value = "http://" + value;
+    let parsed;
+    try {
+      parsed = new URL(value);
+    } catch (err) {
+      return [value];
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return [value];
+    const paths = parsed.pathname && parsed.pathname !== "/"
+      ? [parsed.pathname]
+      : ["/video", "/videofeed", "/"];
+    const schemes = [parsed.protocol];
+    if (parsed.protocol === "https:" && location.protocol !== "https:") {
+      schemes.unshift("http:");
+    }
+    const candidates = [];
+    schemes.forEach((scheme) => {
+      paths.forEach((path) => {
+        const candidate = new URL(parsed.toString());
+        candidate.protocol = scheme;
+        candidate.pathname = path;
+        const href = candidate.toString();
+        if (!candidates.includes(href)) candidates.push(href);
+      });
+    });
+    return candidates;
+  }
+
+  function resetNetworkElements() {
+    networkImage.hidden = true;
+    networkImage.removeAttribute("src");
+    networkImage.removeAttribute("crossorigin");
+    networkImage.style.opacity = "";
+    video.pause();
+    video.removeAttribute("src");
+    video.removeAttribute("crossorigin");
+    video.srcObject = null;
+    video.load();
+  }
+
+  async function loadImageStream(url, cors, timeoutMs) {
+    resetNetworkElements();
+    if (cors) networkImage.crossOrigin = "anonymous";
+    networkImage.hidden = false;
+    const loaded = waitForImage(timeoutMs);
+    networkImage.src = url;
+    await loaded;
+  }
+
+  async function loadVideoStream(url, cors, timeoutMs) {
+    resetNetworkElements();
+    if (cors) video.crossOrigin = "anonymous";
+    const ready = waitForVideo(timeoutMs);
+    video.src = url;
+    video.play().catch(() => {});
+    await ready;
+  }
+
+  async function startNetworkCamera() {
+    const candidates = networkCameraCandidates(cameraSettings.camera_url);
+    if (!candidates.length) throw new Error("No network camera URL is set.");
+    captureBlocked = false;
+    let lastError = null;
+    for (const cors of [true, false]) {
+      for (const url of candidates) {
+        try {
+          await loadImageStream(url, cors, 3000);
+          streamSource = networkImage;
+          if (!cors) {
+            captureBlocked = true;
+            networkImage.style.opacity = "1";
+            setStatus(cameraStatusEl, "warning", "Network camera ready · frame capture needs CORS");
+          } else {
+            setStatus(cameraStatusEl, "ready", "Network camera ready");
+          }
+          networkImage.addEventListener("error", () => {
+            setStatus(cameraStatusEl, "error", "Network camera disconnected");
+          });
+          return;
+        } catch (err) {
+          lastError = err;
+        }
+      }
+    }
+    for (const cors of [true, false]) {
+      for (const url of candidates) {
+        try {
+          await loadVideoStream(url, cors, 3000);
+          streamSource = video;
+          if (!cors) captureBlocked = true;
+          setStatus(cameraStatusEl, cors ? "ready" : "warning", cors ? "Network camera ready" : "Network camera ready · frame capture needs CORS");
+          video.addEventListener("error", () => {
+            setStatus(cameraStatusEl, "error", "Network camera disconnected");
+          });
+          return;
+        } catch (err) {
+          lastError = err;
+        }
+      }
+    }
+    resetNetworkElements();
+    throw new Error(
+      "Could not load the network camera stream. Check the full stream URL (for IP Webcam use http://<ip>:8080/video)."
+    );
   }
 
   async function startDeviceCamera() {
@@ -240,6 +379,9 @@
       video: videoConstraints,
       audio: false,
     });
+    resetNetworkElements();
+    networkImage.hidden = true;
+    streamSource = video;
     video.srcObject = cameraStream;
     await video.play();
     setStatus(cameraStatusEl, "ready", "Camera ready");
@@ -253,15 +395,16 @@
   function startFrameLoop() {
     const scratch = document.createElement("canvas");
     function sendFrame() {
-      if (socket && socket.readyState === 1 && authorized && !sendBusy && video.videoWidth) {
+      const size = streamSize();
+      if (socket && socket.readyState === 1 && authorized && !sendBusy && size.width) {
         if (captureBlocked) {
           setStatus(cameraStatusEl, "warning", "Network camera blocks frame capture (enable CORS)");
         } else {
-          const size = resolutionSize();
-          scratch.width = Math.min(640, size.width);
-          scratch.height = Math.round((video.videoHeight / video.videoWidth) * scratch.width) || 360;
+          const target = resolutionSize();
+          scratch.width = Math.min(640, target.width);
+          scratch.height = Math.round((size.height / size.width) * scratch.width) || 360;
           try {
-            scratch.getContext("2d").drawImage(video, 0, 0, scratch.width, scratch.height);
+            scratch.getContext("2d").drawImage(streamSource, 0, 0, scratch.width, scratch.height);
             scratch.toBlob(
               (blob) => {
                 if (!blob || !socket || socket.readyState !== 1) return;
@@ -287,7 +430,8 @@
 
   function startDrawLoop() {
     const loop = () => {
-      if (video.videoWidth) {
+      const size = streamSize();
+      if (size.width && (streamSource !== video || video.videoWidth)) {
         try {
           draw();
         } catch (err) {
@@ -306,7 +450,7 @@
       return;
     }
     setStatus(cameraStatusEl, "warning", "Starting camera");
-    if (cameraSettings.camera_source === "url" && cameraSettings.camera_url) {
+    if (cameraSettings.camera_source === "url") {
       await startNetworkCamera();
     } else {
       await startDeviceCamera();

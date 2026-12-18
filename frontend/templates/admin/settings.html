@@ -41,8 +41,8 @@
       <button class="btn secondary" type="button" id="test-camera">Test camera</button>
     </div>
     <label for="camera_url">Camera URL</label>
-    <input id="camera_url" name="camera_url" type="url" maxlength="500" value="{{ settings.camera_url }}" placeholder="http://camera/stream.mjpg">
-    <p class="muted">Use a USB or Bluetooth camera by choosing it from the list. Use a network camera by entering its http:// or https:// stream URL and choosing Network camera URL.</p>
+    <input id="camera_url" name="camera_url" type="text" inputmode="url" maxlength="500" value="{{ settings.camera_url }}" placeholder="http://192.168.1.50:8080/video">
+    <p class="muted">Use a USB or Bluetooth camera by choosing it from the list. Use a network camera by choosing Network camera URL and entering its stream address, for example http://192.168.1.50:8080/video for IP Webcam. You can enter only the IP address; the app will try /video.</p>
     <h3>Local automatic backups</h3>
     <label for="automatic_backups_enabled">Automatic backups</label>
     <select id="automatic_backups_enabled" name="automatic_backups_enabled">
@@ -63,6 +63,7 @@
     <h3>Live calibration preview</h3>
     <p class="muted">Show a face to see nearest enrolled distances at the current threshold.</p>
     <video id="calib-video" playsinline autoplay muted style="width:100%;border-radius:12px;background:#000"></video>
+    <img id="calib-image" alt="" hidden style="width:100%;border-radius:12px;background:#000">
     <p id="calib-result" class="muted"></p>
   </div>
 </div>
@@ -76,5 +77,5 @@
 </form>
 {% endblock %}
 {% block scripts %}
-<script src="/static/js/SettingsForm.js"></script>
+<script src="/static/js/SettingsForm.js?v=camera-preview-fix-3"></script>
 {% endblock %}

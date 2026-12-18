@@ -4,6 +4,7 @@
   const slider = document.getElementById("matching_threshold");
   const sliderVal = document.getElementById("threshold-val");
   const video = document.getElementById("calib-video");
+  const previewImage = document.getElementById("calib-image");
   const resultEl = document.getElementById("calib-result");
   const restoreForm = document.getElementById("restore-backup-form");
   const restoreStatusEl = document.getElementById("restore-backup-status");
@@ -15,6 +16,7 @@
 
   let previewStream = null;
   let previewRun = 0;
+  let previewEl = video;
 
   slider.addEventListener("input", () => {
     sliderVal.textContent = Number(slider.value).toFixed(2);
@@ -37,11 +39,18 @@
         if (urlInput) urlInput.focus();
         return;
       }
-      if (!/^https?:\/\//i.test(data.camera_url)) {
-        statusEl.textContent = "Camera URL must start with http:// or https://.";
+      let normalized;
+      try {
+        normalized = normalizeCameraUrl(data.camera_url);
+        const parsed = new URL(normalized);
+        if (!/^https?:$/.test(parsed.protocol) || !parsed.host) throw new Error("bad url");
+      } catch (err) {
+        statusEl.textContent = "Camera URL must be a valid http:// or https:// address.";
         if (urlInput) urlInput.focus();
         return;
       }
+      data.camera_url = normalized;
+      if (urlInput) urlInput.value = normalized;
     }
     const submitButton = form.querySelector('button[type="submit"]');
     if (submitButton) submitButton.disabled = true;
@@ -106,17 +115,149 @@
     if (deviceSelect) deviceSelect.disabled = useUrl;
   }
 
+  function normalizeCameraUrl(rawUrl) {
+    let value = String(rawUrl || "").trim();
+    if (!value) return "";
+    if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(value)) value = "http://" + value;
+    return value;
+  }
+
+  function networkCameraCandidates(rawUrl) {
+    const value = normalizeCameraUrl(rawUrl);
+    if (!value) return [];
+    let parsed;
+    try {
+      parsed = new URL(value);
+    } catch (err) {
+      return [value];
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return [value];
+    const paths = parsed.pathname && parsed.pathname !== "/"
+      ? [parsed.pathname]
+      : ["/video", "/videofeed", "/"];
+    const schemes = [parsed.protocol];
+    if (parsed.protocol === "https:" && window.location.protocol !== "https:") {
+      schemes.unshift("http:");
+    }
+    const candidates = [];
+    schemes.forEach((scheme) => {
+      paths.forEach((path) => {
+        const candidate = new URL(parsed.toString());
+        candidate.protocol = scheme;
+        candidate.pathname = path;
+        const href = candidate.toString();
+        if (!candidates.includes(href)) candidates.push(href);
+      });
+    });
+    return candidates;
+  }
+
   function stopPreview() {
     if (previewStream) {
       previewStream.getTracks().forEach((track) => track.stop());
       previewStream = null;
     }
     if (video) {
+      video.hidden = false;
       video.srcObject = null;
       video.removeAttribute("src");
       video.removeAttribute("crossorigin");
       video.load();
     }
+    if (previewImage) {
+      previewImage.hidden = true;
+      previewImage.removeAttribute("src");
+      previewImage.removeAttribute("crossorigin");
+      previewImage.style.opacity = "";
+    }
+    previewEl = video;
+  }
+
+  function waitForImage(element, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const timer = window.setTimeout(() => {
+        finish();
+        reject(new Error("Camera took too long to start."));
+      }, timeoutMs);
+      const poll = window.setInterval(() => {
+        if (element.naturalWidth > 0) {
+          finish();
+          resolve();
+        }
+      }, 100);
+      function onLoad() {
+        if (element.naturalWidth > 0) {
+          finish();
+          resolve();
+        }
+      }
+      function onError() {
+        finish();
+        reject(new Error("Could not load the camera stream."));
+      }
+      function finish() {
+        if (done) return;
+        done = true;
+        window.clearTimeout(timer);
+        window.clearInterval(poll);
+        element.removeEventListener("load", onLoad);
+        element.removeEventListener("error", onError);
+      }
+      if (element.naturalWidth > 0) {
+        finish();
+        resolve();
+        return;
+      }
+      element.addEventListener("load", onLoad);
+      element.addEventListener("error", onError);
+    });
+  }
+
+  async function loadPreviewImage(url, cors, timeoutMs) {
+    if (!previewImage) throw new Error("Image preview is unavailable.");
+    stopPreview();
+    video.hidden = true;
+    if (cors) previewImage.crossOrigin = "anonymous";
+    previewImage.hidden = false;
+    const loaded = waitForImage(previewImage, timeoutMs);
+    previewImage.src = url;
+    await loaded;
+  }
+
+  async function loadPreviewVideo(url, cors, timeoutMs) {
+    stopPreview();
+    if (cors) video.crossOrigin = "anonymous";
+    const ready = waitForVideo(video, timeoutMs);
+    video.src = url;
+    video.play().catch(() => {});
+    await ready;
+  }
+
+  async function loadNetworkPreview(rawUrl) {
+    const candidates = networkCameraCandidates(rawUrl);
+    let lastError = null;
+    for (const cors of [true, false]) {
+      for (const url of candidates) {
+        try {
+          await loadPreviewImage(url, cors, 3000);
+          if (!cors && previewImage) previewImage.style.opacity = "1";
+          previewEl = previewImage;
+          return { cors };
+        } catch (err) {
+          lastError = err;
+        }
+        try {
+          await loadPreviewVideo(url, cors, 3000);
+          previewEl = video;
+          return { cors };
+        } catch (err) {
+          lastError = err;
+        }
+      }
+    }
+    stopPreview();
+    throw lastError || new Error("Could not load the network camera stream.");
   }
 
   function waitForVideo(element, timeoutMs) {
@@ -148,17 +289,22 @@
   }
 
   async function loopCalib(run) {
-    if (run !== previewRun || !video) return;
-    if (!video.videoWidth || video.readyState < 2) {
+    if (run !== previewRun || !previewEl) return;
+    const ready = previewEl === video
+      ? previewEl.videoWidth && previewEl.readyState >= 2
+      : previewEl.naturalWidth > 0;
+    if (!ready) {
       window.setTimeout(() => loopCalib(run), 400);
       return;
     }
+    const width = previewEl === video ? previewEl.videoWidth : previewEl.naturalWidth;
+    const height = previewEl === video ? previewEl.videoHeight : previewEl.naturalHeight;
     const scratch = document.createElement("canvas");
     scratch.width = 480;
-    scratch.height = Math.round((video.videoHeight / video.videoWidth) * 480) || 270;
+    scratch.height = Math.round((height / width) * 480) || 270;
     let image;
     try {
-      scratch.getContext("2d").drawImage(video, 0, 0, scratch.width, scratch.height);
+      scratch.getContext("2d").drawImage(previewEl, 0, 0, scratch.width, scratch.height);
       image = scratch.toDataURL("image/jpeg", 0.7);
     } catch (err) {
       resultEl.textContent =
@@ -200,32 +346,26 @@
     resultEl.textContent = "Starting camera preview...";
     const source = sourceSelect ? sourceSelect.value : "device";
     if (source === "url") {
-      const url = (urlInput ? urlInput.value : "").trim();
-      if (!url) {
+      const raw = (urlInput ? urlInput.value : "").trim();
+      if (!raw) {
         resultEl.textContent = "Enter the network camera URL to test it.";
         return;
       }
+      const url = normalizeCameraUrl(raw);
+      if (urlInput) urlInput.value = url;
+      resultEl.textContent = "Starting network camera...";
       try {
-        video.crossOrigin = "anonymous";
-        video.src = url;
-        await video.play();
-        await waitForVideo(video, 8000);
-        resultEl.textContent = "Network camera ready.";
+        const loaded = await loadNetworkPreview(url);
+        if (run !== previewRun) return;
+        resultEl.textContent = loaded.cors
+          ? "Network camera ready."
+          : "Network camera is visible. Frame capture may need CORS on the camera.";
         loopCalib(run);
       } catch (err) {
-        if (run !== previewRun) return;
-        stopPreview();
-        try {
-          video.src = url;
-          await video.play();
-          await waitForVideo(video, 8000);
+        if (run === previewRun) {
           resultEl.textContent =
-            "Network camera is visible. Frame capture may need CORS on the camera.";
-          loopCalib(run);
-        } catch (retryErr) {
-          if (run === previewRun) {
-            resultEl.textContent = "Network camera unavailable: " + retryErr.message;
-          }
+            "Network camera unavailable: " + err.message +
+            " Check the full stream URL (for IP Webcam use http://<ip>:8080/video).";
         }
       }
       return;
@@ -248,6 +388,7 @@
       constraints.facingMode = "user";
     }
     try {
+      previewEl = video;
       previewStream = await navigator.mediaDevices.getUserMedia({ video: constraints });
       if (run !== previewRun) {
         previewStream.getTracks().forEach((track) => track.stop());
