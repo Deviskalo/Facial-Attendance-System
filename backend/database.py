@@ -1239,6 +1239,17 @@ def get_teacher_classes(teacher_id: str) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
+def get_teacher_teaching_classes(teacher_id: str) -> list[dict[str, Any]]:
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT c.id, c.name FROM classes c "
+            "JOIN teaching_assignments ta ON ta.class_id = c.id "
+            "WHERE ta.teacher_id = ? ORDER BY c.name",
+            (teacher_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def set_teacher_classes(teacher_id: str, class_ids: list[int]) -> None:
     with get_db() as conn:
         conn.execute("DELETE FROM class_teachers WHERE teacher_id = ?", (teacher_id,))

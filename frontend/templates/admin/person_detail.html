@@ -10,6 +10,9 @@ person.role | title }}{% endblock %} {% block content %}
   <h1>{{ person.name }}</h1>
   <div class="row">
     <a class="btn" href="/admin/people/{{ person.id }}/edit">Edit profile</a>
+    {% if person.role | upper == 'TEACHER' %}
+    <a class="btn secondary" href="/admin/teachers/{{ person.id }}/portal">Teacher portal</a>
+    {% endif %}
     <a class="btn secondary" href="{{ directory_path }}"
       >Back to {{ person.role | title }} list</a
     >

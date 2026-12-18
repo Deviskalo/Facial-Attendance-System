@@ -2402,6 +2402,51 @@ async def admin_class_detail(request: Request, class_id: int):
     )
 
 
+@app.get('/admin/teachers/{teacher_id}/portal', response_class=HTMLResponse)
+async def admin_teacher_portal(request: Request, teacher_id: str):
+    redirect = require_admin_redirect(request)
+    if redirect:
+        return redirect
+    teacher = db.get_employee(teacher_id)
+    if (
+        not teacher
+        or str(teacher.get('role') or '').upper() != 'TEACHER'
+    ):
+        raise HTTPException(404, 'Teacher not found')
+    sponsored = db.get_teacher_classes(teacher_id)
+    teaching_classes = db.get_teacher_teaching_classes(teacher_id)
+    # Merge unique classes.
+    seen = set()
+    classes = []
+    for cls in sponsored + teaching_classes:
+        if cls['id'] in seen:
+            continue
+        seen.add(cls['id'])
+        classes.append(cls)
+    assignments = [
+        a for a in db.list_teaching_assignments()
+        if a['teacher_id'] == teacher_id
+    ]
+    schedule = db.get_teacher_schedule(teacher_id)
+    # Students per class.
+    class_students = {
+        cls['id']: db.get_students_in_class(cls['id']) for cls in classes
+    }
+    return _render(
+        request,
+        'admin/teacher_portal.html',
+        {
+            'teacher': teacher,
+            'classes': classes,
+            'assignments': assignments,
+            'schedule': schedule,
+            'class_students': class_students,
+            'days': db.DAY_NAMES,
+            'active': 'teachers',
+        },
+    )
+
+
 @app.get("/api/classes/{class_id}/teaching-assignments")
 async def api_class_teaching_assignments(request: Request, class_id: int):
     if denied := _deny_api(request):
