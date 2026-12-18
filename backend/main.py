@@ -2029,6 +2029,10 @@ async def api_delete_room(request: Request, room_id: int):
 _TIME_PATTERN = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
+def _today() -> str:
+    return datetime.now().strftime("%Y-%m-%d")
+
+
 def _clean_period_payload(data: Any) -> dict[str, str]:
     if not isinstance(data, dict):
         raise HTTPException(400, "Period details must be a JSON object.")
@@ -2448,6 +2452,99 @@ async def api_remove_teaching_assignment(request: Request, assignment_id: int):
         raise HTTPException(404, "Teaching assignment not found.")
     db.remove_teaching_assignment(assignment_id)
     return {"ok": True}
+
+
+@app.get('/admin/classes/{class_id}/attendance', response_class=HTMLResponse)
+async def admin_class_attendance(request: Request, class_id: int):
+    redirect = require_admin_redirect(request)
+    if redirect:
+        return redirect
+    cls_row = None
+    for c in db.list_classes():
+        if c['id'] == class_id:
+            cls_row = c
+            break
+    if not cls_row:
+        raise HTTPException(404, 'Class not found')
+    date = request.query_params.get('date') or _today()
+    period_id_raw = request.query_params.get('period_id')
+    period_id = int(period_id_raw) if period_id_raw else None
+    students = db.get_students_in_class(class_id)
+    attendance = db.list_class_attendance(class_id, date, period_id)
+    by_student = {row['student_id']: row for row in attendance}
+    for s in students:
+        s['attendance_status'] = by_student.get(s['id'], {}).get('status', '')
+        s['attendance_note'] = by_student.get(s['id'], {}).get('note', '')
+    return _render(
+        request,
+        'admin/class_attendance.html',
+        {
+            'class': cls_row,
+            'students': students,
+            'date': date,
+            'period_id': period_id,
+            'periods': db.list_periods(),
+            'active': 'classes',
+        },
+    )
+
+
+@app.get('/api/classes/{class_id}/attendance')
+async def api_get_class_attendance(
+    request: Request, class_id: int, date: str, period_id: Optional[int] = None
+):
+    if denied := _deny_api(request):
+        return denied
+    if not any(cls['id'] == class_id for cls in db.list_classes()):
+        raise HTTPException(404, 'Class not found')
+    return db.list_class_attendance(class_id, date, period_id)
+
+
+@app.post('/api/classes/{class_id}/attendance')
+async def api_mark_class_attendance(request: Request, class_id: int):
+    if denied := _deny_api(request):
+        return denied
+    if not any(cls['id'] == class_id for cls in db.list_classes()):
+        raise HTTPException(404, 'Class not found')
+    payload = await request.json()
+    if not isinstance(payload, dict):
+        raise HTTPException(400, 'Attendance details must be a JSON object.')
+    date = str(payload.get('date') or '').strip()
+    if not date:
+        raise HTTPException(400, 'Choose a date.')
+    period_id = payload.get('period_id')
+    if period_id is not None and period_id != '':
+        try:
+            period_id = int(period_id)
+        except (TypeError, ValueError):
+            raise HTTPException(400, 'Choose a valid period.')
+        if not db.get_period(period_id):
+            raise HTTPException(400, 'Choose a valid period.')
+    else:
+        period_id = None
+    records = payload.get('records')
+    if not isinstance(records, list):
+        raise HTTPException(400, 'Provide attendance records.')
+    valid_students = {s['id'] for s in db.get_students_in_class(class_id)}
+    cleaned_records = []
+    for item in records:
+        if not isinstance(item, dict):
+            continue
+        sid = str(item.get('student_id') or '').strip()
+        status = str(item.get('status') or '').strip()
+        if not sid or not status:
+            continue
+        if sid not in valid_students:
+            raise HTTPException(400, 'Student is not in this class.')
+        if status not in ('present', 'absent', 'late', 'excused'):
+            raise HTTPException(400, 'Status must be present, absent, late, or excused.')
+        cleaned_records.append({
+            'student_id': sid,
+            'status': status,
+            'note': str(item.get('note') or '').strip(),
+        })
+    db.mark_class_attendance(class_id, date, period_id, cleaned_records)
+    return {'ok': True, 'count': len(cleaned_records)}
 
 
 @app.put('/api/classes/{class_id}/sponsors')

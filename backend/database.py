@@ -99,6 +99,24 @@ def init_db() -> None:
                 FOREIGN KEY(class_id) REFERENCES classes(id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS class_attendance (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                class_id INTEGER NOT NULL,
+                student_id TEXT NOT NULL,
+                attendance_date TEXT NOT NULL,
+                period_id INTEGER,
+                status TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                recorded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(class_id, student_id, attendance_date, period_id),
+                FOREIGN KEY(class_id) REFERENCES classes(id) ON DELETE CASCADE,
+                FOREIGN KEY(student_id) REFERENCES employees(id) ON DELETE CASCADE,
+                FOREIGN KEY(period_id) REFERENCES periods(id) ON DELETE SET NULL
+            );
+
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_class_attendance_unique
+                ON class_attendance(class_id, student_id, attendance_date, COALESCE(period_id, 0));
+
             CREATE TABLE IF NOT EXISTS class_teachers (
                 teacher_id TEXT NOT NULL,
                 class_id INTEGER NOT NULL,
@@ -1241,6 +1259,91 @@ def get_students_in_class(class_id: int) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+def list_class_attendance(
+    class_id: int,
+    attendance_date: str,
+    period_id: Optional[int] = None,
+) -> list[dict[str, Any]]:
+    with get_db() as conn:
+        if period_id is None:
+            rows = conn.execute(
+                "SELECT ca.*, e.name AS student_name "
+                "FROM class_attendance ca JOIN employees e ON e.id = ca.student_id "
+                "WHERE ca.class_id = ? AND ca.attendance_date = ? AND ca.period_id IS NULL "
+                "ORDER BY e.name",
+                (class_id, attendance_date),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT ca.*, e.name AS student_name "
+                "FROM class_attendance ca JOIN employees e ON e.id = ca.student_id "
+                "WHERE ca.class_id = ? AND ca.attendance_date = ? AND ca.period_id = ? "
+                "ORDER BY e.name",
+                (class_id, attendance_date, period_id),
+            ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def mark_class_attendance(
+    class_id: int,
+    attendance_date: str,
+    period_id: Optional[int],
+    records: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    saved: list[dict[str, Any]] = []
+    with get_db() as conn:
+        for record in records:
+            student_id = str(record.get("student_id") or "").strip()
+            status = str(record.get("status") or "").strip()
+            note = str(record.get("note") or "").strip()
+            if not student_id or not status:
+                continue
+            existing = conn.execute(
+                "SELECT id FROM class_attendance "
+                "WHERE class_id = ? AND student_id = ? AND attendance_date = ? "
+                "AND (period_id IS ? OR period_id = ?)",
+                (class_id, student_id, attendance_date, period_id, period_id),
+            ).fetchone()
+            if existing:
+                conn.execute(
+                    "UPDATE class_attendance SET status = ?, note = ?, recorded_at = CURRENT_TIMESTAMP "
+                    "WHERE id = ?",
+                    (status, note, existing["id"]),
+                )
+                saved.append({"id": existing["id"], "student_id": student_id, "status": status})
+            else:
+                try:
+                    cur = conn.execute(
+                        "INSERT INTO class_attendance "
+                        "(class_id, student_id, attendance_date, period_id, status, note) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (class_id, student_id, attendance_date, period_id, status, note),
+                    )
+                    saved.append({"id": cur.lastrowid, "student_id": student_id, "status": status})
+                except sqlite3.IntegrityError:
+                    row = conn.execute(
+                        "SELECT id FROM class_attendance "
+                        "WHERE class_id = ? AND student_id = ? AND attendance_date = ? "
+                        "AND COALESCE(period_id, 0) = COALESCE(?, 0)",
+                        (class_id, student_id, attendance_date, period_id),
+                    ).fetchone()
+                    if row:
+                        conn.execute(
+                            "UPDATE class_attendance SET status = ?, note = ?, recorded_at = CURRENT_TIMESTAMP "
+                            "WHERE id = ?",
+                            (status, note, row["id"]),
+                        )
+                        saved.append({"id": row["id"], "student_id": student_id, "status": status})
+                    else:
+                        raise
+    return saved
+
+
+def delete_class_attendance_for_class(class_id: int) -> None:
+    with get_db() as conn:
+        conn.execute("DELETE FROM class_attendance WHERE class_id = ?", (class_id,))
+
+
 def get_class_sponsors(class_id: int) -> list[dict[str, Any]]:
     with get_db() as conn:
         rows = conn.execute(
@@ -1275,6 +1378,7 @@ def delete_class(class_id: int) -> None:
     with get_db() as conn:
         # remove associations then the class
         conn.execute("DELETE FROM student_classes WHERE class_id = ?", (class_id,))
+        conn.execute("DELETE FROM class_attendance WHERE class_id = ?", (class_id,))
         conn.execute("DELETE FROM timetable_entries WHERE class_id = ?", (class_id,))
         conn.execute("DELETE FROM teaching_assignments WHERE class_id = ?", (class_id,))
         conn.execute("DELETE FROM classes WHERE id = ?", (class_id,))
@@ -1534,6 +1638,9 @@ def delete_period(period_id: int) -> None:
     with get_db() as conn:
         conn.execute(
             "DELETE FROM timetable_entries WHERE period_id = ?", (period_id,)
+        )
+        conn.execute(
+            "DELETE FROM class_attendance WHERE period_id = ?", (period_id,)
         )
         conn.execute("DELETE FROM periods WHERE id = ?", (period_id,))
 

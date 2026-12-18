@@ -1,0 +1,87 @@
+{% extends "admin/base.html" %}
+{% block title %}Class attendance: {{ class.name }}{% endblock %}
+{% block content %}
+<div class="topbar">
+  <h1>Class attendance: {{ class.name }}</h1>
+  <a class="btn" href="/admin/classes/{{ class.id }}">Back to class</a>
+</div>
+
+<div class="panel">
+  <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+    <label>Date <input id="attendance-date" type="date" value="{{ date }}"></label>
+    <label>Period
+      <select id="attendance-period">
+        <option value="">Whole day</option>
+        {% for period in periods %}
+        <option value="{{ period.id }}" {% if period.id == period_id %}selected{% endif %}>{{ period.label }} ({{ period.start_time }}–{{ period.end_time }})</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button class="btn secondary" id="load-attendance" type="button">Load</button>
+  </div>
+  <p id="attendance-status" aria-live="polite"></p>
+</div>
+
+<div class="panel" style="margin-top:12px">
+  <table>
+    <thead><tr><th>Student</th><th>Status</th><th>Note</th></tr></thead>
+    <tbody>
+      {% for s in students %}
+      <tr>
+        <td>{{ s.name }} <span class="muted">({{ s.id }})</span></td>
+        <td>
+          <select class="att-status" data-student="{{ s.id }}">
+            <option value="">—</option>
+            <option value="present" {% if s.attendance_status == 'present' %}selected{% endif %}>Present</option>
+            <option value="absent" {% if s.attendance_status == 'absent' %}selected{% endif %}>Absent</option>
+            <option value="late" {% if s.attendance_status == 'late' %}selected{% endif %}>Late</option>
+            <option value="excused" {% if s.attendance_status == 'excused' %}selected{% endif %}>Excused</option>
+          </select>
+        </td>
+        <td><input class="att-note" data-student="{{ s.id }}" value="{{ s.attendance_note }}" style="width:100%"></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="3" class="muted">No students in this class.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <button class="btn" id="save-attendance" type="button" style="margin-top:10px">Save attendance</button>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+  document.getElementById('load-attendance').addEventListener('click', () => {
+    const date = document.getElementById('attendance-date').value;
+    const period = document.getElementById('attendance-period').value;
+    const params = new URLSearchParams({date});
+    if (period) params.set('period_id', period);
+    location.href = '/admin/classes/{{ class.id }}/attendance?' + params.toString();
+  });
+
+  document.getElementById('save-attendance').addEventListener('click', async () => {
+    const date = document.getElementById('attendance-date').value;
+    const period = document.getElementById('attendance-period').value;
+    const status = document.getElementById('attendance-status');
+    const records = [];
+    document.querySelectorAll('.att-status').forEach((select) => {
+      const studentId = select.dataset.student;
+      const value = select.value;
+      if (!value) return;
+      const note = document.querySelector('.att-note[data-student="' + studentId + '"]').value.trim();
+      records.push({student_id: studentId, status: value, note});
+    });
+    try {
+      const res = await fetch('/api/classes/{{ class.id }}/attendance', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({date, period_id: period || null, records})
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Could not save attendance.');
+      status.textContent = 'Saved ' + data.count + ' record(s).';
+    } catch (err) {
+      status.textContent = 'Could not save attendance: ' + err.message;
+    }
+  });
+</script>
+{% endblock %}
