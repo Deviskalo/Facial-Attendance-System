@@ -1,0 +1,98 @@
+{% extends "admin/base.html" %}
+{% block title %}Learning materials{% endblock %}
+{% block content %}
+<div class="topbar">
+  <h1>Learning materials</h1>
+</div>
+
+<div class="panel">
+  <h3>Upload material</h3>
+  <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+    <input id="mat-title" placeholder="Title" style="flex:1;min-width:200px">
+    <select id="mat-class">
+      <option value="">No class (whole school)</option>
+      {% for c in classes %}
+      <option value="{{ c.id }}">{{ c.name }}</option>
+      {% endfor %}
+    </select>
+    <select id="mat-subject">
+      <option value="">No subject</option>
+      {% for s in subjects %}
+      <option value="{{ s.id }}">{{ s.name }}</option>
+      {% endfor %}
+    </select>
+    <select id="mat-teacher">
+      <option value="">No teacher</option>
+      {% for t in teachers %}
+      <option value="{{ t.id }}">{{ t.name }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <textarea id="mat-desc" placeholder="Description" style="width:100%;margin-top:8px"></textarea>
+  <input id="mat-file" type="file" style="margin-top:8px">
+  <button class="btn" id="upload-material" type="button" style="margin-top:8px">Upload</button>
+  <p id="mat-status" aria-live="polite"></p>
+</div>
+
+<div class="panel" style="margin-top:12px">
+  <table>
+    <thead><tr><th>Title</th><th>Class</th><th>Subject</th><th>Teacher</th><th>File</th><th></th></tr></thead>
+    <tbody>
+      {% for m in materials %}
+      <tr>
+        <td>{{ m.title }}</td>
+        <td>{{ m.class_name or 'All' }}</td>
+        <td>{{ m.subject_name or '' }}</td>
+        <td>{{ m.teacher_name or '' }}</td>
+        <td><a href="/api/materials/{{ m.id }}/download">{{ m.original_filename }}</a></td>
+        <td><button class="btn danger delete-material" type="button" data-id="{{ m.id }}">Delete</button></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="6" class="muted">No materials yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+  document.getElementById('upload-material').addEventListener('click', async () => {
+    const status = document.getElementById('mat-status');
+    const title = document.getElementById('mat-title').value.trim();
+    const fileInput = document.getElementById('mat-file');
+    if (!title) return alert('Enter a title.');
+    if (!fileInput.files.length) return alert('Choose a file.');
+    const form = new FormData();
+    form.append('title', title);
+    form.append('description', document.getElementById('mat-desc').value.trim());
+    const cls = document.getElementById('mat-class').value;
+    if (cls) form.append('class_id', cls);
+    const subj = document.getElementById('mat-subject').value;
+    if (subj) form.append('subject_id', subj);
+    const teacher = document.getElementById('mat-teacher').value;
+    if (teacher) form.append('teacher_id', teacher);
+    form.append('file', fileInput.files[0]);
+    try {
+      const res = await fetch('/api/materials', {method: 'POST', body: form});
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Could not upload.');
+      location.reload();
+    } catch (err) {
+      status.textContent = 'Could not upload: ' + err.message;
+    }
+  });
+
+  document.querySelectorAll('.delete-material').forEach((button) => {
+    button.addEventListener('click', async () => {
+      if (!confirm('Delete this material?')) return;
+      try {
+        const res = await fetch('/api/materials/' + button.dataset.id, {method: 'DELETE'});
+        if (!res.ok) throw new Error('Could not delete.');
+        location.reload();
+      } catch (err) {
+        alert(err.message);
+      }
+    });
+  });
+</script>
+{% endblock %}

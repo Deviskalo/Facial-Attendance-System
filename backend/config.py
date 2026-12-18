@@ -34,6 +34,7 @@ DESKTOP_MODE = os.environ.get("ATTENDANCE_DESKTOP") == "1"
 DATA_DIR = _desktop_data_directory() if DESKTOP_MODE else LEGACY_DATA_DIR
 FACES_DIR = DATA_DIR / "faces"
 BACKUPS_DIR = DATA_DIR / "backups"
+MATERIALS_DIR = DATA_DIR / "materials"
 MODELS_ROOT = DATA_DIR / "insightface" if DESKTOP_MODE else ROOT_DIR
 DB_PATH = DATA_DIR / "attendance.db"
 EMBEDDINGS_PATH = DATA_DIR / "embeddings.npy"
@@ -224,6 +225,7 @@ def ensure_directories() -> None:
                 f"Migrated {migrated_count} existing data file(s) to {DATA_DIR}"
             )
     FACES_DIR.mkdir(parents=True, exist_ok=True)
+    MATERIALS_DIR.mkdir(parents=True, exist_ok=True)
     (ROOT_DIR / "models").mkdir(parents=True, exist_ok=True)
 
 

@@ -170,6 +170,21 @@ def init_db() -> None:
                 FOREIGN KEY(student_id) REFERENCES employees(id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS learning_materials (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                class_id INTEGER,
+                subject_id INTEGER,
+                teacher_id TEXT,
+                original_filename TEXT NOT NULL,
+                stored_path TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(class_id) REFERENCES classes(id) ON DELETE CASCADE,
+                FOREIGN KEY(subject_id) REFERENCES subjects(id) ON DELETE SET NULL,
+                FOREIGN KEY(teacher_id) REFERENCES employees(id) ON DELETE SET NULL
+            );
+
             CREATE TABLE IF NOT EXISTS class_teachers (
                 teacher_id TEXT NOT NULL,
                 class_id INTEGER NOT NULL,
@@ -2151,6 +2166,98 @@ def list_students_in_class_with_scores(class_id: int, exam_id: int) -> list[dict
         s["remarks"] = sc["remarks"] if sc else ""
         s["submission_id"] = sc["id"] if sc else None
     return students
+
+
+# Learning materials helpers
+def create_learning_material(
+    title: str,
+    original_filename: str,
+    stored_path: str,
+    description: str = "",
+    class_id: Optional[int] = None,
+    subject_id: Optional[int] = None,
+    teacher_id: Optional[str] = None,
+) -> dict[str, Any]:
+    with get_db() as conn:
+        cur = conn.execute(
+            "INSERT INTO learning_materials (title, description, class_id, subject_id, "
+            "teacher_id, original_filename, stored_path) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (title, description, class_id, subject_id, teacher_id, original_filename, stored_path),
+        )
+        mid = cur.lastrowid
+    return get_learning_material(mid)  # type: ignore[return-value]
+
+
+def get_learning_material(material_id: int) -> Optional[dict[str, Any]]:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT m.*, c.name AS class_name, s.name AS subject_name, "
+            "s.code AS subject_code, t.name AS teacher_name "
+            "FROM learning_materials m "
+            "LEFT JOIN classes c ON c.id = m.class_id "
+            "LEFT JOIN subjects s ON s.id = m.subject_id "
+            "LEFT JOIN employees t ON t.id = m.teacher_id "
+            "WHERE m.id = ?",
+            (material_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def list_learning_materials(
+    class_id: Optional[int] = None,
+    subject_id: Optional[int] = None,
+    teacher_id: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    sql = (
+        "SELECT m.*, c.name AS class_name, s.name AS subject_name, "
+        "s.code AS subject_code, t.name AS teacher_name "
+        "FROM learning_materials m "
+        "LEFT JOIN classes c ON c.id = m.class_id "
+        "LEFT JOIN subjects s ON s.id = m.subject_id "
+        "LEFT JOIN employees t ON t.id = m.teacher_id "
+        "WHERE 1=1"
+    )
+    params: list[Any] = []
+    if class_id is not None:
+        sql += " AND (m.class_id IS NULL OR m.class_id = ?)"
+        params.append(class_id)
+    if subject_id is not None:
+        sql += " AND (m.subject_id IS NULL OR m.subject_id = ?)"
+        params.append(subject_id)
+    if teacher_id is not None:
+        sql += " AND m.teacher_id = ?"
+        params.append(teacher_id)
+    sql += " ORDER BY m.created_at DESC"
+    with get_db() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_student_materials(student_id: str) -> list[dict[str, Any]]:
+    # Materials for classes the student is in, plus whole-school (NULL class_id).
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT m.*, c.name AS class_name, s.name AS subject_name, "
+            "s.code AS subject_code, t.name AS teacher_name "
+            "FROM learning_materials m "
+            "LEFT JOIN classes c ON c.id = m.class_id "
+            "LEFT JOIN subjects s ON s.id = m.subject_id "
+            "LEFT JOIN employees t ON t.id = m.teacher_id "
+            "WHERE m.class_id IS NULL OR m.class_id IN ("
+            "  SELECT class_id FROM student_classes WHERE student_id = ?"
+            ") ORDER BY m.created_at DESC",
+            (student_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def delete_learning_material(material_id: int) -> Optional[str]:
+    material = get_learning_material(material_id)
+    if not material:
+        return None
+    with get_db() as conn:
+        conn.execute("DELETE FROM learning_materials WHERE id = ?", (material_id,))
+    return material.get("stored_path")
 
 
 def create_kiosk(

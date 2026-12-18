@@ -75,6 +75,7 @@ from backend.auth import (
 from backend.config import (
     DESKTOP_MODE,
     FACES_DIR,
+    MATERIALS_DIR,
     POSE_INSTRUCTIONS,
     POSE_LABELS,
     ROOT_DIR,
@@ -2193,8 +2194,9 @@ async def mobile_api_assignments(request: Request):
     linked = user.get('linked_employee_id')
     if not linked:
         return {'items': []}
-    role = str(user.get('role') or '').upper()
-    if role == 'STUDENT':
+    employee = await asyncio.to_thread(db.get_employee, linked)
+    emp_role = str((employee or {}).get('role') or '').upper()
+    if emp_role == 'STUDENT':
         items = await asyncio.to_thread(db.get_student_assignments, linked)
     else:
         # teachers/admins see assignments they created or for their classes
@@ -2534,6 +2536,163 @@ async def api_export_report_card(request: Request, student_id: str):
         media_type='text/csv',
         headers={'Content-Disposition': f'attachment; filename="report_card_{student_id}.csv"'},
     )
+
+
+@app.get('/admin/materials', response_class=HTMLResponse)
+async def admin_materials(request: Request):
+    redirect = require_admin_redirect(request)
+    if redirect:
+        return redirect
+    materials = db.list_learning_materials()
+    return _render(
+        request,
+        'admin/materials.html',
+        {
+            'materials': materials,
+            'classes': db.list_classes(),
+            'subjects': db.list_subjects(),
+            'teachers': db.list_teaching_candidates(),
+            'active': 'materials',
+        },
+    )
+
+
+@app.get('/api/materials')
+async def api_list_materials(request: Request, class_id: Optional[int] = None):
+    if denied := _deny_api(request):
+        return denied
+    return db.list_learning_materials(class_id=class_id)
+
+
+@app.post('/api/materials')
+async def api_upload_material(
+    request: Request,
+    title: str = Form(...),
+    description: str = Form(''),
+    class_id: Optional[int] = Form(None),
+    subject_id: Optional[int] = Form(None),
+    teacher_id: Optional[str] = Form(None),
+    file: UploadFile = File(...),
+):
+    if denied := _deny_api(request):
+        return denied
+    title = title.strip()
+    if not title:
+        raise HTTPException(400, 'Title is required.')
+    if class_id is not None:
+        if not any(c['id'] == class_id for c in db.list_classes()):
+            raise HTTPException(400, 'Choose a valid class.')
+    if subject_id is not None:
+        if not db.get_subject(subject_id):
+            raise HTTPException(400, 'Choose a valid subject.')
+    if teacher_id:
+        teacher = db.get_employee(teacher_id)
+        if not teacher or str(teacher.get('role') or '').upper() != 'TEACHER':
+            raise HTTPException(400, 'Choose a valid teacher.')
+    else:
+        teacher_id = None
+    if not file.filename:
+        raise HTTPException(400, 'Choose a file.')
+    # sanitize filename
+    original = file.filename
+    safe_name = Path(original).name
+    if not safe_name:
+        raise HTTPException(400, 'Invalid file name.')
+    MATERIALS_DIR.mkdir(parents=True, exist_ok=True)
+    import uuid
+    stored = f"{uuid.uuid4().hex}_{safe_name}"
+    dest = MATERIALS_DIR / stored
+    with dest.open('wb') as out:
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            out.write(chunk)
+    created = db.create_learning_material(
+        title=title,
+        description=description.strip(),
+        class_id=class_id,
+        subject_id=subject_id,
+        teacher_id=teacher_id,
+        original_filename=safe_name,
+        stored_path=stored,
+    )
+    return created
+
+
+@app.get('/api/materials/{material_id}/download')
+async def api_download_material(request: Request, material_id: int):
+    if denied := _deny_api(request):
+        return denied
+    material = db.get_learning_material(material_id)
+    if not material:
+        raise HTTPException(404, 'Material not found.')
+    path = MATERIALS_DIR / material['stored_path']
+    if not path.exists():
+        raise HTTPException(404, 'File not found.')
+    return FileResponse(path, filename=material['original_filename'])
+
+
+@app.delete('/api/materials/{material_id}')
+async def api_delete_material(request: Request, material_id: int):
+    if denied := _deny_api(request):
+        return denied
+    stored = db.delete_learning_material(material_id)
+    if stored is None:
+        raise HTTPException(404, 'Material not found.')
+    path = MATERIALS_DIR / stored
+    try:
+        path.unlink(missing_ok=True)
+    except Exception:
+        pass
+    return {'ok': True}
+
+
+# Mobile endpoints for students
+@app.get('/api/v1/mobile/materials')
+async def mobile_api_materials(request: Request):
+    require_secure_mobile_transport(request)
+    user, _ = authenticate_bearer_token(request)
+    linked = user.get('linked_employee_id')
+    if not linked:
+        return {'items': []}
+    employee = await asyncio.to_thread(db.get_employee, linked)
+    if not employee or str(employee.get('role') or '').upper() != 'STUDENT':
+        return {'items': []}
+    items = await asyncio.to_thread(db.get_student_materials, linked)
+    out = []
+    for m in items:
+        out.append({
+            'id': m['id'],
+            'title': m['title'],
+            'description': m['description'],
+            'class_name': m.get('class_name'),
+            'subject_name': m.get('subject_name'),
+            'teacher_name': m.get('teacher_name'),
+            'original_filename': m['original_filename'],
+            'created_at': m['created_at'],
+            'download_url': f"/api/v1/mobile/materials/{m['id']}/download",
+        })
+    return {'items': out}
+
+
+@app.get('/api/v1/mobile/materials/{material_id}/download')
+async def mobile_api_download_material(request: Request, material_id: int):
+    require_secure_mobile_transport(request)
+    user, _ = authenticate_bearer_token(request)
+    linked = user.get('linked_employee_id')
+    if not linked:
+        raise HTTPException(400, 'No linked employee.')
+    material = await asyncio.to_thread(db.get_learning_material, material_id)
+    if not material:
+        raise HTTPException(404, 'Material not found.')
+    allowed_ids = {m['id'] for m in await asyncio.to_thread(db.get_student_materials, linked)}
+    if material_id not in allowed_ids:
+        raise HTTPException(403, 'Not allowed.')
+    path = MATERIALS_DIR / material['stored_path']
+    if not path.exists():
+        raise HTTPException(404, 'File not found.')
+    return FileResponse(path, filename=material['original_filename'])
 
 
 def _clean_room_payload(data: Any) -> dict[str, Any]:
