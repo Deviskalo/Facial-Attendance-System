@@ -15,7 +15,7 @@
 <h3>Learning materials</h3>
 <ul>
   {% for m in materials %}
-  <li><a href="/api/materials/{{ m.id }}/download">{{ m.title }}</a> ({{ m.original_filename }})</li>
+  <li><a href="/portal/materials/{{ m.id }}/download">{{ m.title }}</a> ({{ m.original_filename }})</li>
   {% else %}<li class="muted">No materials.</li>{% endfor %}
 </ul>
 

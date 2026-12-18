@@ -2819,6 +2819,28 @@ async def portal_student(request: Request):
     )
 
 
+@app.get('/portal/materials/{material_id}/download')
+async def portal_download_material(request: Request, material_id: int):
+    redirect = require_portal_redirect(request)
+    if redirect:
+        return redirect
+    user = get_portal_session(request)
+    linked = user.get('linked_employee_id')
+    student = await asyncio.to_thread(db.get_employee, linked)
+    if not student or str(student.get('role') or '').upper() != 'STUDENT':
+        raise HTTPException(403, 'Students only.')
+    material = await asyncio.to_thread(db.get_learning_material, material_id)
+    if not material:
+        raise HTTPException(404, 'Material not found.')
+    allowed_ids = {m['id'] for m in await asyncio.to_thread(db.get_student_materials, linked)}
+    if material_id not in allowed_ids:
+        raise HTTPException(403, 'Not allowed.')
+    path = MATERIALS_DIR / material['stored_path']
+    if not path.exists():
+        raise HTTPException(404, 'File not found.')
+    return FileResponse(path, filename=material['original_filename'])
+
+
 def _clean_room_payload(data: Any) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise HTTPException(400, "Room details must be a JSON object.")
